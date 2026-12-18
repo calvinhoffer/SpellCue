@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Priest Indicators
+## Notes: Configurable aura and cooldown indicators for the personal resource display.
+## SavedVariables: PriestIndicatorsShared
+## SavedVariablesPerCharacter: PriestIndicatorsDB, PriestIndicatorsDisabled, PriestIndicatorsLayoutVersion, PriestIndicatorsMinimapAngle
+ClassSpells.lua
+SharedMigration.lua
+Indicators.lua
