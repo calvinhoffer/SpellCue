@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: Priest Indicators
+## Title: SimpleAuras
 ## Notes: Configurable aura and cooldown indicators for the personal resource display.
 ## SavedVariables: PriestIndicatorsShared
 ## SavedVariablesPerCharacter: PriestIndicatorsDB, PriestIndicatorsDisabled, PriestIndicatorsLayoutVersion, PriestIndicatorsMinimapAngle

@@ -99,7 +99,7 @@ local function roundIcon(icon, owner, radius)
         icon.cornerMask = mask
     end
     if not icon.maskApplied then icon:AddMaskTexture(mask); icon.maskApplied = true end
-    mask:SetTexture("Interface\\AddOns\\PriestIndicators\\Masks\\round"..radius, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetTexture("Interface\\AddOns\\SimpleAuras\\Masks\\round"..radius, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
 end
 
 local function fitIcon(icon, owner, entry, size)
@@ -118,7 +118,7 @@ local function frameArt(owner, entry)
     end
     if not owner.edgeShade then
         owner.edgeShade = owner:CreateTexture(nil,"OVERLAY")
-        owner.edgeShade:SetTexture("Interface\\AddOns\\PriestIndicators\\Shade")
+        owner.edgeShade:SetTexture("Interface\\AddOns\\SimpleAuras\\Shade")
         owner.edgeShade:SetAllPoints(owner)
     end
     roundIcon(owner.actionBorder,owner,entry.radius or 0)
@@ -795,7 +795,7 @@ local function configureWidget(id,w,entry)
     if ok then w.reminder = host
     else
         host:Hide()
-        print("Priest Indicators: aura widget setup failed for " .. id, tostring(err))
+        print("SimpleAuras: aura widget setup failed for " .. id, tostring(err))
     end
 end
 
@@ -1083,7 +1083,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
     if cmd == "arcane" then
         refresh()
         local now = GetTime()
-        print("Priest Indicators: Arcane Blast", blast and blast.applications or 0, "stacks,",
+        print("SimpleAuras: Arcane Blast", blast and blast.applications or 0, "stacks,",
             blast and math.max(0,math.ceil(blast.expirationTime-now)) or 0, "sec.",
             "Arcane Wrath cast timer:", math.max(0,math.ceil((wrathEnd or 0)-now)), "sec.")
         for k, e in pairs(db) do
@@ -1096,7 +1096,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
         for id, tracker in pairs(weaponTrackers) do
             local present, seconds, charges = weaponPoison(id)
             local configured=db[id]
-            print("Priest Indicators:",tracker.name,
+            print("SimpleAuras:",tracker.name,
                 configured and ("tracked, show " .. (configured.whenShown or "Both")) or "not tracked")
             print("  Detection:",present==nil and "unavailable" or present and "applied" or "missing",
                 "seconds:",seconds or "unavailable","charges:",charges or "unavailable")
@@ -1125,7 +1125,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
     elseif cmd == "catalog" then
         local api, categories = C_CooldownViewer, Enum and Enum.CooldownViewerCategory
         if not (api and api.GetCooldownViewerCategorySet and api.GetCooldownViewerCooldownInfo and categories) then
-            print("Priest Indicators: the Cooldown Manager catalog API is unavailable."); return
+            print("SimpleAuras: the Cooldown Manager catalog API is unavailable."); return
         end
         if InCombatLockdown() then print("Run /pi catalog outside combat."); return end
         local found, checked = {}, false
@@ -1150,7 +1150,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
                 end
             end
         end
-        if not checked then print("Priest Indicators: no aura catalog was available."); return end
+        if not checked then print("SimpleAuras: no aura catalog was available."); return end
         for id, entry in pairs(db) do
             if entry.mode ~= "cd" then print(widgets[id].spellName or id, found[id] or "no matching catalog entry") end
         end
@@ -1176,7 +1176,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
             if not editing and GameTooltip:IsOwned(w) then GameTooltip:Hide() end
             layout(w, db[k])
         end
-        print(editing and "Drag icons side by side to group. Click an icon to edit or ungroup. Press Esc to finish." or "Priest Indicators locked.")
+        print(editing and "Drag icons side by side to group. Click an icon to edit or ungroup. Press Esc to finish." or "SimpleAuras locked.")
     elseif cmd == "list" then
         for k, e in pairs(db) do print(k, spell(k) or "?", e.mode, e.size .. "px", math.floor(e.alpha * 100 + .5) .. "%") end
     elseif cmd == "size" or cmd == "opacity" then
@@ -1240,7 +1240,7 @@ end
 
 local function registerOptions()
     local canvas = CreateFrame("Frame")
-    canvas.name = "Priest Indicators"
+    canvas.name = "SimpleAuras"
     local scroll = CreateFrame("ScrollFrame",nil,canvas,"ScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT")
     scroll:SetPoint("BOTTOMRIGHT",-26,4)
@@ -1412,7 +1412,7 @@ local function registerOptions()
             if applyLive then applyLive(false) end
         end)
     end
-    caption("Priest Indicators",16,-14)
+    caption("SimpleAuras",16,-14)
     caption("Spell library",16,-44)
     caption("Tracked spells",272,-44)
     local category
@@ -1434,7 +1434,7 @@ local function registerOptions()
     editHint:SetTextColor(.65,.88,1)
     editHint:Hide()
     local function showEditHint()
-        editHint:SetText(next(db) and "Drag to a HUD edge to snap   •   Drop side by side to group   •   Click to edit or ungroup" or "No tracked auras. Add a spell in Priest Indicators settings.")
+        editHint:SetText(next(db) and "Drag to a HUD edge to snap   •   Drop side by side to group   •   Click to edit or ungroup" or "No tracked auras. Add a spell in SimpleAuras settings.")
         editHint:Show()
     end
     local editor = CreateFrame("Frame",nil,UIParent,"BackdropTemplate")
@@ -1933,8 +1933,8 @@ local function registerOptions()
             local cross=CreateFrame("Button",nil,cell)
             cross:SetSize(15,15)
             cross:SetPoint("TOPRIGHT",2,2)
-            cross:SetNormalTexture("Interface\\AddOns\\PriestIndicators\\Remove")
-            cross:SetHighlightTexture("Interface\\AddOns\\PriestIndicators\\Remove","ADD")
+            cross:SetNormalTexture("Interface\\AddOns\\SimpleAuras\\Remove")
+            cross:SetHighlightTexture("Interface\\AddOns\\SimpleAuras\\Remove","ADD")
             cross:Hide()
             -- Keep the button visible while the pointer moves from icon to cross.
             cell:SetScript("OnUpdate",function(self)
@@ -2160,7 +2160,7 @@ local function registerOptions()
     end)
     minimap:SetScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_LEFT")
-        GameTooltip:SetText("Priest Indicators")
+        GameTooltip:SetText("SimpleAuras")
         GameTooltip:AddLine("Left-click to open options",1,1,1)
         GameTooltip:AddLine("Right-click for menu · Drag to move",1,1,1)
         GameTooltip:Show()
