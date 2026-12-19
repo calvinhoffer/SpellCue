@@ -51,7 +51,7 @@ local methods={
     SetCooldown=function(self,start,duration) self.start,self.duration=start,duration end,
     SetAlpha=function(self,value) self.alpha=value end,
     SetDesaturated=function(self,value) self.gray=value end,
-    RegisterUnitEvent=noop,CreateTexture=function() return CreateFrame() end,
+    RegisterUnitEvent=noop,UnregisterAllEvents=noop,CreateTexture=function() return CreateFrame() end,
     CreateFontString=function() return CreateFrame() end,
 }
 for name in ("RegisterEvent SetFrameStrata SetMovable RegisterForDrag SetPoint SetFrameLevel EnableMouse SetBackdrop SetBackdropColor SetBackdropBorderColor SetAllPoints SetTexCoord ClearAllPoints SetSize SetAtlas SetTexture SetShown SetFont SetTextColor SetShadowColor SetShadowOffset SetAlpha SetDrawSwipe SetHideCountdownNumbers SetVertexColor"):gmatch("%S+") do methods[name]=noop end
@@ -76,7 +76,7 @@ function CreateFrame(kind,name,parent)
 end
 SlashCmdList={}
 local addon={}
-for _,name in ipairs({"ClassSpells","SharedMigration","Indicators"}) do
+for _,name in ipairs({"ClassSpells","SharedMigration","QuickSetup","Indicators"}) do
     local file=name..".lua"
     local mutation=os.getenv("SPELLCUE_TEST_MUTATION")
     if name=="Indicators" and mutation and mutation~="" then
@@ -131,6 +131,39 @@ local function test(name,fn)
     if not ok then error(name..": "..tostring(err)) end
     realPrint("PASS "..name)
 end
+test("quick setup captures attempted action presses without a target and deduplicates them",function()
+    local recorder=addon.quickSetup
+    local oldAction,oldMacro=GetActionInfo,GetMacroSpell
+    local oldButton=ActionButton1
+    local button={action=1}
+    function button:HookScript(event,fn) self[event]=fn end
+    ActionButton1=button
+    local actions={{"spell",1943},{"spell",1243},{"macro",1},{"item",99}}
+    function GetActionInfo(slot) return unpack(actions[slot]) end
+    function GetMacroSpell() return 703 end
+    local counts={}
+    target=false
+    assert(recorder:Start(function(id,count) counts[#counts+1]=count end))
+    button:PreClick()
+    button:PreClick()
+    for slot=2,4 do button.action=slot; button:PreClick() end
+    local castEvents=up(recorder.Start,"castEvents")
+    castEvents:OnEvent("UNIT_SPELLCAST_SENT","target","",nil,999)
+    castEvents:OnEvent("UNIT_SPELLCAST_SENT","player","",nil,703)
+    local ids=recorder:Stop()
+    assert(#ids==3 and ids[1]==1943 and ids[2]==1243 and ids[3]==703)
+    assert(#counts==3 and counts[3]==3)
+    button.action=1
+    button:PreClick()
+    assert(#recorder:Stop()==0)
+    assert(recorder:Start())
+    button:PreClick()
+    castEvents:OnEvent("UNIT_SPELLCAST_SENT","player","",nil,1459)
+    local second=recorder:Stop()
+    assert(#second==2 and second[1]==1943 and second[2]==1459)
+    target=true
+    GetActionInfo,GetMacroSpell,ActionButton1=oldAction,oldMacro,oldButton
+end)
 test("native buff and custom stack artwork share the snapped row bounds",function()
     local make=up(event,"make")
     local layout=up(make,"layout")
@@ -291,6 +324,55 @@ test("target changes clear old debuffs",function()
     refresh(); assert(active[589])
     auraData.target={["HARMFUL|PLAYER"]={}}; event(first,"PLAYER_TARGET_CHANGED"); assert(not active[589])
     target=false; refresh(); assert(not active[589]); target=true
+end)
+test("target debuff reminders require a living hostile target in every display mode",function()
+    local draw=up(event,"draw")
+    local e,w=PriestIndicatorsDB[589],widgets[589]
+    local previousMode,previousReminder=e.whenShown,w.reminder
+    local canAttack,dead=UnitCanAttack,UnitIsDeadOrGhost
+    local hostile,corpse=true,false
+    UnitCanAttack=function() return hostile end
+    UnitIsDeadOrGhost=function(unit) return unit=="target" and corpse end
+    for _,mode in ipairs({"Both","Missing","Applied"}) do
+        e.whenShown=mode
+        w.reminder=CreateFrame()
+        target=true
+        refresh(); draw()
+        assert(w.shown)
+        target=false
+        refresh(); draw()
+        assert(not w.shown)
+        target=true; hostile=false
+        refresh(); draw()
+        assert(not w.shown)
+        hostile=true; corpse=true
+        refresh(); draw()
+        assert(not w.shown)
+        corpse=false
+        refresh(); draw()
+        assert(w.shown)
+    end
+    w.reminder=nil
+    e.whenShown="Both"
+    local selfEntry=PriestIndicatorsDB[1243]
+    local selfMode=selfEntry.whenShown
+    selfEntry.whenShown="Both"
+    refresh(); draw()
+    assert(w.shown and w.icon.gray)
+    target=false
+    refresh(); draw()
+    assert(not w.shown)
+    assert(widgets[1243].shown)
+    selfEntry.whenShown=selfMode
+    w.reminder=CreateFrame()
+    combat=true
+    refresh(); draw()
+    assert(not w.shown)
+    combat=false
+    target=true
+    e.whenShown,w.reminder=previousMode,previousReminder
+    UnitCanAttack,UnitIsDeadOrGhost=canAttack,dead
+    refresh(); draw()
 end)
 test("generic self-debuff stacks update and expiry hides applied indicators",function()
     auraData.player.HARMFUL={{name="Spell 900001",spellId=900001,applications=1,expirationTime=115,duration=15}}

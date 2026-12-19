@@ -1206,6 +1206,16 @@ local function drawPreview(w,id,entry,now)
     w:Show()
 end
 
+local function targetUnavailable(entry)
+    if unitFor(entry)~="target" or entry.mode=="cd" or entry.mode=="weapon" then return false end
+    if not UnitExists("target") then return true end
+    if entry.mode=="dot" then
+        if UnitCanAttack and readable(UnitCanAttack("player","target"))==false then return true end
+        if UnitIsDeadOrGhost and readable(UnitIsDeadOrGhost("target"))==true then return true end
+    end
+    return false
+end
+
 local function draw()
     setAnchor()
     local now = GetTime()
@@ -1227,7 +1237,8 @@ local function draw()
             w:Show()
         elseif previewStarted then
             drawPreview(w,id,entry,now)
-        elseif ((visibility == "Combat only" and not inCombat)
+        elseif targetUnavailable(entry)
+            or ((visibility == "Combat only" and not inCombat)
             or (visibility == "Out of combat" and inCombat)) then
             w:Hide()
         elseif w.reminder and not editing then
@@ -2445,6 +2456,92 @@ local function registerOptions()
         status:SetText("Spaced "..#row.." icons.")
     end)
     button("Edit aura layout",330,-9,160,startLayout)
+    local function addRecordedSpells(ids)
+        local added=0
+        for _,id in ipairs(ids) do
+            local name=spell(id)
+            if name then
+                filterLibrary()
+                if not db[id] and not trackedFamily[familyOf[id]] and not trackedName[nameKey(name)] then
+                    local restored
+                    for old in pairs(PriestIndicatorsDisabled) do
+                        local oldName=spell(old)
+                        if old==id or (familyOf[id] and familyOf[old]==familyOf[id])
+                            or (oldName and nameKey(oldName)==nameKey(name)) then
+                            restored=old
+                            break
+                        end
+                    end
+                    trackSpell(restored or id)
+                    added=added+1
+                end
+            end
+        end
+        print("SpellCue: Quick Setup added "..added.." tracker(s).")
+    end
+    local recordingPanel=CreateFrame("Frame","SpellCueQuickSetupPanel",UIParent,"BackdropTemplate")
+    recordingPanel:SetSize(330,124)
+    recordingPanel:SetPoint("TOP",UIParent,"TOP",0,-64)
+    recordingPanel:SetFrameStrata("FULLSCREEN_DIALOG")
+    recordingPanel:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",edgeSize=24,
+        insets={left=5,right=5,top=5,bottom=5}})
+    recordingPanel:EnableMouse(true)
+    recordingPanel:Hide()
+    table.insert(UISpecialFrames,"SpellCueQuickSetupPanel")
+    local recordingTitle=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
+    recordingTitle:SetPoint("TOP",0,-14)
+    recordingTitle:SetText("Quick Setup")
+    local recordingCount=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontHighlight")
+    recordingCount:SetPoint("TOP",recordingTitle,"BOTTOM",0,-8)
+    local recordingHelp=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+    recordingHelp:SetPoint("TOP",recordingCount,"BOTTOM",0,-6)
+    recordingHelp:SetText("Press the spells you want to track. No target needed.")
+    local finish=CreateFrame("Button",nil,recordingPanel,"UIPanelButtonTemplate")
+    finish:SetSize(170,25)
+    finish:SetPoint("BOTTOMLEFT",16,13)
+    finish:SetText("Finish (Esc)")
+    finish:SetScript("OnClick",function() recordingPanel:Hide() end)
+    local cancel=CreateFrame("Button",nil,recordingPanel,"UIPanelButtonTemplate")
+    cancel:SetSize(115,25)
+    cancel:SetPoint("BOTTOMRIGHT",-16,13)
+    cancel:SetText("Cancel")
+    cancel:SetScript("OnClick",function()
+        addon.quickSetup:Stop()
+        recordingPanel:Hide()
+    end)
+    local pendingRecording
+    recordingPanel:SetScript("OnEvent",function(self)
+        self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+        local ids=pendingRecording
+        pendingRecording=nil
+        if ids then addRecordedSpells(ids) end
+    end)
+    recordingPanel:SetScript("OnHide",function(self)
+        if not addon.quickSetup:IsRecording() then return end
+        local ids=addon.quickSetup:Stop()
+        if InCombatLockdown() then
+            pendingRecording=ids
+            self:RegisterEvent("PLAYER_REGEN_ENABLED")
+            print("SpellCue: Recorded spells will be added after combat.")
+        else
+            addRecordedSpells(ids)
+        end
+    end)
+    button("Quick Setup",175,-9,140,function()
+        if InCombatLockdown() then print("SpellCue: Start Quick Setup out of combat."); return end
+        if nativeEditing then print("SpellCue: Finish editing your layout first."); return end
+        if editing then SlashCmdList.PRIESTINDICATORS("lock") end
+        if previewStarted then previewExit:Hide() end
+        if addon.quickSetup:IsRecording() then return end
+        recordingCount:SetText("0 spells recorded")
+        addon.quickSetup:Start(function(_,count)
+            recordingCount:SetText(count.." spell(s) recorded")
+        end)
+        if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel)
+        elseif InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then HideUIPanel(InterfaceOptionsFrame) end
+        recordingPanel:Show()
+    end)
     local function refreshBook()
         wipe(best)
         for _,item in ipairs(library) do
@@ -2495,10 +2592,15 @@ local function registerOptions()
     minimap:SetFrameStrata("MEDIUM")
     minimap:SetFrameLevel(Minimap:GetFrameLevel()+8)
     local icon = minimap:CreateTexture(nil,"ARTWORK")
-    icon:SetSize(18,18)
+    icon:SetSize(22,22)
     icon:SetPoint("CENTER")
-    icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-    icon:SetTexCoord(unpack(CLASS_ICON_TCOORDS.PRIEST))
+    local spellbookAtlas = "UI-HUD-MicroMenu-SpellbookAbilities-Up"
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(spellbookAtlas) then
+        icon:SetAtlas(spellbookAtlas)
+        icon:SetSize(24,30)
+    else
+        icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+    end
     local border = minimap:CreateTexture(nil,"OVERLAY")
     border:SetSize(50,50)
     border:SetPoint("TOPLEFT")
