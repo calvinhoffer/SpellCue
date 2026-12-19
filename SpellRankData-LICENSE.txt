@@ -6,7 +6,7 @@ Source generated: 2026-09-24
 Licensed under Creative Commons Attribution 4.0 International:
 https://creativecommons.org/licenses/by/4.0/
 
-Adapted for SimpleAuras from the data previously modified for ForeverAuras:
+Adapted for SpellCue from the data previously modified for ForeverAuras:
 retain beta spell IDs only; group by class and
 spell name, keeping named variants separate; omit tooltip text and other data.
 No endorsement by the source author or Blizzard is implied.

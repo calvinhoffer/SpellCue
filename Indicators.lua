@@ -99,7 +99,7 @@ local function roundIcon(icon, owner, radius)
         icon.cornerMask = mask
     end
     if not icon.maskApplied then icon:AddMaskTexture(mask); icon.maskApplied = true end
-    mask:SetTexture("Interface\\AddOns\\SimpleAuras\\Masks\\round"..radius, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetTexture("Interface\\AddOns\\SpellCue\\Masks\\round"..radius, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
 end
 
 local function fitIcon(icon, owner, entry, size)
@@ -118,7 +118,7 @@ local function frameArt(owner, entry)
     end
     if not owner.edgeShade then
         owner.edgeShade = owner:CreateTexture(nil,"OVERLAY")
-        owner.edgeShade:SetTexture("Interface\\AddOns\\SimpleAuras\\Shade")
+        owner.edgeShade:SetTexture("Interface\\AddOns\\SpellCue\\Shade")
         owner.edgeShade:SetAllPoints(owner)
     end
     roundIcon(owner.actionBorder,owner,entry.radius or 0)
@@ -270,7 +270,14 @@ local function hudTargets()
         seen[frame] = true
         -- Some protected frames don't expose geometry to add-ons.
         local ok,rect = pcall(hudRect,frame,scale,cx,cy)
-        if ok and rect then targets[#targets+1] = rect end
+        if ok and rect then
+            -- The resource display's visible lower border extends below its
+            -- reported rectangle. Leave three screen pixels below that edge.
+            if frame == PersonalResourceDisplayFrame then
+                rect.bottom = rect.bottom - 3 / scale
+            end
+            targets[#targets+1] = rect
+        end
     end
     for _,name in ipairs({"PersonalResourceDisplayFrame","MainActionBar","MultiBarBottomLeft",
         "MultiBarBottomRight","MultiBarLeft","MultiBarRight","MultiBar5","MultiBar6","MultiBar7",
@@ -671,6 +678,8 @@ local function sharedCooldown(id,start,duration)
 end
 
 local priestRanks = {
+    -- Missile Barrage's passive talent and the temporary proc have distinct IDs.
+    [400588]={400589},
     [1248406]={19705,19706,19708,19709,19710,19711,24799,24870,25694,25941,
         1225778,1225779,1225780,1225782,1248420,1248421,1248422,1248688,
         1249519,1249520,1249521,1249523,1249907,1249926,1249927,
@@ -693,12 +702,11 @@ local function numberMode(entry)
 end
 
 local function buildAuraWidget(host, id, entry, learned)
-    local size = 32
+    local size = entry.size
     -- Only the outer edit frame handles input. Native aura buttons can still
     -- show tooltips when their artwork is clipped or clicks alone are disabled.
     host:EnableMouse(false)
-    host:SetSize(size,size)
-    host:SetPoint("CENTER")
+    host:SetAllPoints(host:GetParent())
     local unit = unitFor(entry)
     local filter = "HELPFUL"
     if entry.mode == "dot" or arcaneBlastSelf(id, entry) then filter = unit == "target" and "HARMFUL|PLAYER" or "HARMFUL" end
@@ -735,7 +743,7 @@ local function buildAuraWidget(host, id, entry, learned)
                 if numberMode(entry) ~= "None" then
                     local text = button:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
                     text:SetPoint("CENTER")
-                    styleNumber(text,entry.textSize or 17)
+                    styleNumber(text,(entry.textSize or 17)*size/32)
                     if numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe" then button:SetApplicationCount(text,nil)
                     else button:SetDurationText(text,secondsOnly()) end
                 end
@@ -785,7 +793,7 @@ local function configureWidget(id,w,entry)
     if InCombatLockdown() then return end
     local learned = w.spellName and C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(w.spellName)
     local rank = learned and learned.spellID
-    local key = table.concat({entry.mode,unitFor(entry),entry.whenShown or "Both",rank or 0,ranks[id] or 0,entry.radius or 0,entry.textSize or 17,numberMode(entry),entry.style or "Action bar"},":")
+    local key = table.concat({entry.mode,unitFor(entry),entry.whenShown or "Both",rank or 0,ranks[id] or 0,entry.radius or 0,entry.textSize or 17,numberMode(entry),entry.style or "Action bar",entry.size},":")
     if w.engineKey == key then return end
     w.engineKey = key
     if w.reminder then w.reminder:Hide(); w.reminder = nil end
@@ -795,7 +803,7 @@ local function configureWidget(id,w,entry)
     if ok then w.reminder = host
     else
         host:Hide()
-        print("SimpleAuras: aura widget setup failed for " .. id, tostring(err))
+        print("SpellCue: aura widget setup failed for " .. id, tostring(err))
     end
 end
 
@@ -949,7 +957,6 @@ local function draw()
         elseif w.reminder and not editing then
             if w.actionBorder then w.actionBorder:Hide() end
             if w.edgeShade then w.edgeShade:Hide() end
-            w.reminder:SetScale(entry.size / 32)
             w.reminder:Show()
             w.icon:Hide()
             w.label:SetText("")
@@ -1083,7 +1090,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
     if cmd == "arcane" then
         refresh()
         local now = GetTime()
-        print("SimpleAuras: Arcane Blast", blast and blast.applications or 0, "stacks,",
+        print("SpellCue: Arcane Blast", blast and blast.applications or 0, "stacks,",
             blast and math.max(0,math.ceil(blast.expirationTime-now)) or 0, "sec.",
             "Arcane Wrath cast timer:", math.max(0,math.ceil((wrathEnd or 0)-now)), "sec.")
         for k, e in pairs(db) do
@@ -1096,7 +1103,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
         for id, tracker in pairs(weaponTrackers) do
             local present, seconds, charges = weaponPoison(id)
             local configured=db[id]
-            print("SimpleAuras:",tracker.name,
+            print("SpellCue:",tracker.name,
                 configured and ("tracked, show " .. (configured.whenShown or "Both")) or "not tracked")
             print("  Detection:",present==nil and "unavailable" or present and "applied" or "missing",
                 "seconds:",seconds or "unavailable","charges:",charges or "unavailable")
@@ -1125,7 +1132,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
     elseif cmd == "catalog" then
         local api, categories = C_CooldownViewer, Enum and Enum.CooldownViewerCategory
         if not (api and api.GetCooldownViewerCategorySet and api.GetCooldownViewerCooldownInfo and categories) then
-            print("SimpleAuras: the Cooldown Manager catalog API is unavailable."); return
+            print("SpellCue: the Cooldown Manager catalog API is unavailable."); return
         end
         if InCombatLockdown() then print("Run /pi catalog outside combat."); return end
         local found, checked = {}, false
@@ -1150,7 +1157,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
                 end
             end
         end
-        if not checked then print("SimpleAuras: no aura catalog was available."); return end
+        if not checked then print("SpellCue: no aura catalog was available."); return end
         for id, entry in pairs(db) do
             if entry.mode ~= "cd" then print(widgets[id].spellName or id, found[id] or "no matching catalog entry") end
         end
@@ -1176,7 +1183,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
             if not editing and GameTooltip:IsOwned(w) then GameTooltip:Hide() end
             layout(w, db[k])
         end
-        print(editing and "Drag icons side by side to group. Click an icon to edit or ungroup. Press Esc to finish." or "SimpleAuras locked.")
+        print(editing and "Drag icons side by side to group. Click an icon to edit or ungroup. Press Esc to finish." or "SpellCue locked.")
     elseif cmd == "list" then
         for k, e in pairs(db) do print(k, spell(k) or "?", e.mode, e.size .. "px", math.floor(e.alpha * 100 + .5) .. "%") end
     elseif cmd == "size" or cmd == "opacity" then
@@ -1240,7 +1247,7 @@ end
 
 local function registerOptions()
     local canvas = CreateFrame("Frame")
-    canvas.name = "SimpleAuras"
+    canvas.name = "SpellCue"
     local scroll = CreateFrame("ScrollFrame",nil,canvas,"ScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT")
     scroll:SetPoint("BOTTOMRIGHT",-26,4)
@@ -1412,7 +1419,7 @@ local function registerOptions()
             if applyLive then applyLive(false) end
         end)
     end
-    caption("SimpleAuras",16,-14)
+    caption("SpellCue",16,-14)
     caption("Spell library",16,-44)
     caption("Tracked spells",272,-44)
     local category
@@ -1434,7 +1441,7 @@ local function registerOptions()
     editHint:SetTextColor(.65,.88,1)
     editHint:Hide()
     local function showEditHint()
-        editHint:SetText(next(db) and "Drag to a HUD edge to snap   •   Drop side by side to group   •   Click to edit or ungroup" or "No tracked auras. Add a spell in SimpleAuras settings.")
+        editHint:SetText(next(db) and "Drag to a HUD edge to snap   •   Drop side by side to group   •   Click to edit or ungroup" or "No tracked auras. Add a spell in SpellCue settings.")
         editHint:Show()
     end
     local editor = CreateFrame("Frame",nil,UIParent,"BackdropTemplate")
@@ -1933,8 +1940,8 @@ local function registerOptions()
             local cross=CreateFrame("Button",nil,cell)
             cross:SetSize(15,15)
             cross:SetPoint("TOPRIGHT",2,2)
-            cross:SetNormalTexture("Interface\\AddOns\\SimpleAuras\\Remove")
-            cross:SetHighlightTexture("Interface\\AddOns\\SimpleAuras\\Remove","ADD")
+            cross:SetNormalTexture("Interface\\AddOns\\SpellCue\\Remove")
+            cross:SetHighlightTexture("Interface\\AddOns\\SpellCue\\Remove","ADD")
             cross:Hide()
             -- Keep the button visible while the pointer moves from icon to cross.
             cell:SetScript("OnUpdate",function(self)
@@ -2160,7 +2167,7 @@ local function registerOptions()
     end)
     minimap:SetScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_LEFT")
-        GameTooltip:SetText("SimpleAuras")
+        GameTooltip:SetText("SpellCue")
         GameTooltip:AddLine("Left-click to open options",1,1,1)
         GameTooltip:AddLine("Right-click for menu · Drag to move",1,1,1)
         GameTooltip:Show()

@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: SimpleAuras
+## Title: SpellCue
 ## Notes: Configurable aura and cooldown indicators for the personal resource display.
 ## SavedVariables: PriestIndicatorsShared
 ## SavedVariablesPerCharacter: PriestIndicatorsDB, PriestIndicatorsDisabled, PriestIndicatorsLayoutVersion, PriestIndicatorsMinimapAngle
