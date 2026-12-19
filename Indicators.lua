@@ -2497,8 +2497,13 @@ local function registerOptions()
     local icon = minimap:CreateTexture(nil,"ARTWORK")
     icon:SetSize(18,18)
     icon:SetPoint("CENTER")
-    icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-    icon:SetTexCoord(unpack(CLASS_ICON_TCOORDS.PRIEST))
+    local spellbookAtlas = "UI-HUD-MicroMenu-SpellbookAbilities-Up"
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(spellbookAtlas) then
+        icon:SetAtlas(spellbookAtlas)
+        icon:SetSize(16,20)
+    else
+        icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+    end
     local border = minimap:CreateTexture(nil,"OVERLAY")
     border:SetSize(50,50)
     border:SetPoint("TOPLEFT")
