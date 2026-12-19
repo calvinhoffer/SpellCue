@@ -56,6 +56,14 @@ local methods={
 }
 for name in ("RegisterEvent SetFrameStrata SetMovable RegisterForDrag SetPoint SetFrameLevel EnableMouse SetBackdrop SetBackdropColor SetBackdropBorderColor SetAllPoints SetTexCoord ClearAllPoints SetSize SetAtlas SetTexture SetShown SetFont SetTextColor SetShadowColor SetShadowOffset SetAlpha SetDrawSwipe SetHideCountdownNumbers SetVertexColor"):gmatch("%S+") do methods[name]=noop end
 function methods:SetAlpha(value) self.alpha=value end
+function methods:SetFont(_,height) self.fontHeight=height end
+function methods:GetCountdownFontString()
+    if not self.countdownText then self.countdownText=CreateFrame() end
+    return self.countdownText
+end
+function methods:SetDrawSwipe(value) self.swipe=value end
+methods.SetDrawEdge=noop
+methods.SetDrawBling=noop
 function methods:SetClipsChildren(value) self.clipsChildren=value end
 function methods:SetSize(width,height) self.width,self.height=width,height end
 function methods:SetPoint(...) self.point={...} end
@@ -137,6 +145,116 @@ test("native buff and custom stack artwork share the snapped row bounds",functio
         assert(w.timer.fill==w.icon)
     end
     for _,id in ipairs({400588,400574}) do layout(widgets[id],PriestIndicatorsDB[id]) end
+end)
+test("native cooldown digits scale on resize and follow the number-size setting",function()
+    local layout=up(up(event,"make"),"layout")
+    local w=widgets[2136]
+    local e=entry("cd","player")
+    layout(w,e)
+    local text=w.timer:GetCountdownFontString()
+    local height=assert(text.fontHeight)
+    e.size=64
+    layout(w,e)
+    assert(text.fontHeight==height*2)
+    e.textSize=12
+    layout(w,e)
+    assert(text.fontHeight==height*2*12/17)
+    layout(w,PriestIndicatorsDB[2136])
+end)
+test("shared trackers respect class ownership and preserve character choices",function()
+    local import=up(event,"importSharedTrackers")
+    local shared={[12536]={scope="all",size=32},[1248406]={scope="all"},[1459]={scope="all"}}
+    local tracked,disabled={[12536]={scope="all",size=47}},{}
+    import(shared,tracked,disabled,"ROGUE")
+    assert(not tracked[12536] and not tracked[1459] and tracked[1248406])
+    assert(disabled[12536].size==47 and disabled[12536].scope=="character")
+    tracked[12536],disabled[12536]=disabled[12536],nil
+    import(shared,tracked,disabled,"ROGUE")
+    assert(tracked[12536].size==47)
+    tracked,disabled={},{}
+    import(shared,tracked,disabled,"ROGUE")
+    assert(not tracked[12536] and tracked[1248406])
+    tracked,disabled={},{[1459]={scope="character"}}
+    import(shared,tracked,disabled,"MAGE")
+    assert(tracked[12536] and tracked[12536]~=shared[12536] and not tracked[1459])
+end)
+test("first-time tracker defaults use effect families and observed aura data",function()
+    local defaults=up(up(SlashCmdList.PRIESTINDICATORS,"insert"),"trackingDefaults")
+    local function expect(id,expected)
+        assert(table.concat({defaults(id)},"/")==expected,tostring(id))
+    end
+    expect(13750,"combo/player/Applied/Duration")
+    for _,id in ipairs({1243,10938,1460,19854,1248406,429959,19705}) do
+        expect(id,"buff/player/Missing/None")
+    end
+    for _,id in ipairs({703,11290,1943,11275,589,25368}) do
+        expect(id,"dot/target/Applied/Duration")
+    end
+    local lookup=C_UnitAuras.GetUnitAuraBySpellID
+    C_UnitAuras.GetUnitAuraBySpellID=function(unit)
+        if unit=="player" then return {isHelpful=true,duration=3600} end
+    end
+    expect(900101,"buff/player/Missing/None")
+    C_UnitAuras.GetUnitAuraBySpellID=function(unit)
+        if unit=="player" then return {isHarmful=true,applications=3} end
+    end
+    expect(900101,"dot/player/Applied/Stacks + swipe")
+    C_UnitAuras.GetUnitAuraBySpellID=function() return secret end
+    expect(900101,"buff/player/Both/Duration")
+    C_UnitAuras.GetUnitAuraBySpellID=lookup
+end)
+test("combined tracker gates cooldown and ready behind the native self-buff slot",function()
+    local build=up(up(event,"configureWidget"),"buildAuraWidget")
+    local drawCombo=up(up(event,"draw"),"drawCombo")
+    local original=CreateFrame
+    local activeSlot,missingGroup
+    function CreateFrame(kind,name,parent,...)
+        local f=original(kind,name,parent,...)
+        if kind=="AuraContainer" then
+            function f:AddAuraSlot(_,filter,opts)
+                assert(filter=="HELPFUL" and opts.candidateFilters.includeSpellIDs[13750])
+                activeSlot=opts
+                return true
+            end
+            function f:AddAuraGroup(_,filter,opts)
+                assert(filter=="HELPFUL" and opts.candidateFilters.includeSpellIDs[13750])
+                missingGroup=self
+            end
+            function f:SetUnit(unit) assert(unit=="player") end
+        end
+        return f
+    end
+    local e=entry("combo","player")
+    local h=CreateFrame()
+    function h:GetParent() return original() end
+    build(h,13750,e)
+    local clip=h.cooling.parent
+    local initialHeight=assert(h.cooling.timer:GetCountdownFontString().fontHeight)
+    assert(activeSlot and missingGroup and clip.clipsChildren and clip==h.ready.parent)
+    cooldownData[13750]={startTime=95,duration=60}
+    drawCombo(h,13750,e,100)
+    assert(h.cooling.shown and h.cooling.label.text=="55" and not h.ready.shown)
+    assert(h.cooling.timer.shown and h.cooling.timer.swipe)
+    e.showSwipe=false
+    e.size=e.size*2
+    build(h,13750,e)
+    assert(h.cooling.timer:GetCountdownFontString().fontHeight==2*initialHeight)
+    CreateFrame=original
+    drawCombo(h,13750,e,100)
+    assert(not h.cooling.timer.shown and h.cooling.timer.swipe==false and h.cooling.label.text=="55")
+    e.showCooling=false
+    e.showReady=true
+    drawCombo(h,13750,e,100)
+    assert(not h.cooling.shown and not h.ready.shown)
+    drawCombo(h,13750,e,155)
+    assert(h.ready.shown and not h.cooling.shown)
+    cooldownData[61304]={startTime=99,duration=1.5}
+    cooldownData[13750]=cooldownData[61304]
+    drawCombo(h,13750,e,100)
+    assert(h.ready.shown and not h.cooling.shown)
+    e.showBuff=false
+    activeSlot.initializeFrame(original())
+    cooldownData[61304],cooldownData[13750]=nil,nil
 end)
 test("buff applied and missing",function()
     auraData.player={HELPFUL={{name="Power Word: Fortitude",spellId=1243,sourceUnit="player"}}}

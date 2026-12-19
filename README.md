@@ -19,6 +19,18 @@ saved-variable names remain in use to preserve existing settings.
 
 ## Track an effect
 
+When you first track an effect, SpellCue suggests settings from its spell
+family or readable active aura data. Common upkeep buffs start as missing-buff
+reminders. Known target damage-over-time effects start with a duration timer.
+You can change any suggestion. Restoring a tracker keeps your previous settings.
+
+Choose **Buff + cooldown** for a self-buff with a cooldown. Check the states
+you want to see. **Buff active** shows the buff duration and takes priority.
+Once the buff ends, **On cooldown** shows the remaining cooldown, and
+**Ready** shows the icon without a timer when the ability is available.
+For a ready indicator that also shows the active buff, check **Ready** and
+**Buff active** and clear **On cooldown**.
+
 1. Open **Options → AddOns → SpellCue**, or left-click the minimap button.
 2. Search the spell library and click an icon, or drag it to **Tracked spells**.
 3. Select the tracked icon. Choose buff, debuff or cooldown, the unit to watch,
@@ -30,8 +42,9 @@ saved-variable names remain in use to preserve existing settings.
 For buffs and debuffs, **Show when** can display an applied effect, an absent
 effect, or both. **Combat visibility** can restrict the icon to combat or
 out of combat. Cooldowns can use their original colors, grayscale or a custom
-tint. A tracker can be added as a template for all characters. Each character
-then has an independent copy of its settings.
+tint. **All characters** gives each eligible character an independent copy.
+SpellCue shares known class effects with their respective classes and shares
+general effects such as food buffs across classes.
 
 ## Arrange icons
 

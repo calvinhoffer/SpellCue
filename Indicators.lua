@@ -7,10 +7,17 @@ local presets = {
 }
 local db, editing
 local widgets, active = {}, {}
-local classSpellIDs = {}
+-- Triggered effects can have their own ID outside the class skill lines.
+local classSpellIDs = {
+    [12536]={MAGE=true}, [400573]={MAGE=true}, [400589]={MAGE=true},
+    [-867901]={ROGUE=true}, [-867902]={ROGUE=true},
+}
 local blastCasts, wrathCasts, rankFamilyByID = {}, {}, {}
-for _, ids in pairs(addon.classSpells) do
-    for _, id in ipairs(ids) do classSpellIDs[id] = true end
+for class, ids in pairs(addon.classSpells) do
+    for _, id in ipairs(ids) do
+        classSpellIDs[id] = classSpellIDs[id] or {}
+        classSpellIDs[id][class] = true
+    end
 end
 for _, family in ipairs(addon.rankFamilies) do
     for _, id in ipairs(family) do rankFamilyByID[id] = family end
@@ -18,12 +25,12 @@ for _, family in ipairs(addon.rankFamilies) do
     if casts then
         for _, id in ipairs(family) do casts[id] = true end
     end
-    local isClassSpell = false
+    local classes = {}
     for _, id in ipairs(family) do
-        if classSpellIDs[id] then isClassSpell = true; break end
+        for class in pairs(classSpellIDs[id] or {}) do classes[class] = true end
     end
-    if isClassSpell then
-        for _, id in ipairs(family) do classSpellIDs[id] = true end
+    if next(classes) then
+        for _, id in ipairs(family) do classSpellIDs[id] = classes end
     end
 end
 local function copyEntry(entry)
@@ -32,6 +39,20 @@ local function copyEntry(entry)
         result[key] = type(value) == "table" and copyEntry(value) or value
     end
     return result
+end
+local function importSharedTrackers(templates, tracked, disabled, class)
+    for id, template in pairs(templates) do
+        local owners = classSpellIDs[id]
+        if not owners or owners[class] then
+            if not tracked[id] and not disabled[id] then tracked[id] = copyEntry(template) end
+        elseif tracked[id] and tracked[id].scope == "all" then
+            -- Older versions already copied this template onto unrelated classes.
+            -- Keep its settings available for an intentional character-local restore.
+            disabled[id] = tracked[id]
+            disabled[id].scope = "character"
+            tracked[id] = nil
+        end
+    end
 end
 local function defaultScope(id, entry)
     if entry and entry.scope then return entry.scope end
@@ -135,6 +156,15 @@ local function styleNumber(text, height)
     text:SetShadowOffset(1,-1)
 end
 
+local function styleCountdown(timer, entry)
+    local text=timer.GetCountdownFontString and timer:GetCountdownFontString()
+    if text then
+        -- Native timers can display minutes and seconds ("1:41"), which
+        -- need more horizontal room than a stack count or seconds alone.
+        styleNumber(text,(entry.textSize or 17)*entry.size/32*.75)
+    end
+end
+
 local durationOptions
 local function secondsOnly()
     if not durationOptions then
@@ -185,6 +215,7 @@ local function layout(w, entry)
         if w.edgeShade then w.edgeShade:Hide() end
     end
     styleNumber(w.label,(entry.textSize or 17)*entry.size/32)
+    styleCountdown(w.timer,entry)
     w:SetAlpha(editing and 1 or entry.alpha)
     tintAura(w)
     w.editHighlight:SetShown(editing == true)
@@ -722,6 +753,66 @@ local function numberMode(entry)
     return "Duration"
 end
 
+-- Effects with useful defaults even before the character has applied them.
+local upkeep = {
+    [1243]=true,[21562]=true,[1459]=true,[23028]=true,[1126]=true,[21849]=true,
+    [19740]=true,[19742]=true,[20217]=true,[20911]=true,[1038]=true,[19977]=true,
+    [25782]=true,[25894]=true,[25898]=true,[25899]=true,[25895]=true,[25890]=true,
+    [429959]=true,[1248406]=true,
+}
+local timedDots = {[703]=true,[1943]=true,[589]=true,[2944]=true,[14914]=true,[34914]=true}
+for base, variants in pairs(priestRanks) do
+    local category = upkeep[base] and upkeep or timedDots[base] and timedDots
+    if category then for _,id in ipairs(variants) do category[id]=true end end
+end
+local function trackingDefaults(id)
+    local family = rankFamilyByID[id]
+    local base = family and family[1] or id
+    if id==13750 then return "combo","player","Applied","Duration" end -- Adrenaline Rush
+    if upkeep[id] or upkeep[base] then return "buff","player","Missing","None" end
+    if timedDots[id] or timedDots[base] then return "dot","target","Applied","Duration" end
+    if blastCasts[id] or id==400573 then return "dot","player","Applied","Stacks + swipe" end
+    if wrathCasts[id] then return "cd","player","Applied","Duration" end
+    if id and id>0 then
+        local lookup = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
+        for _,unit in ipairs({"player","target"}) do
+            if lookup then
+                local ok,a = pcall(lookup,unit,id)
+                if ok and readable(a) then
+                    local harmful,helpful = readable(a.isHarmful),readable(a.isHelpful)
+                    local duration,count = readable(a.duration),readable(a.applications)
+                    if helpful and unit=="player" and duration and duration>=1800 then
+                        return "buff","player","Missing","None"
+                    elseif harmful or (helpful and unit=="player") then
+                        return harmful and "dot" or "buff",unit,"Applied",
+                            count and count>1 and "Stacks + swipe" or "Duration"
+                    end
+                end
+            end
+        end
+        local harmful = C_Spell and C_Spell.IsSpellHarmful or IsHarmfulSpell
+        if harmful then
+            local ok,result = pcall(harmful,id)
+            if ok and readable(result) then return "dot","target","Applied","Duration" end
+        end
+    end
+    return "buff","player","Both","Duration"
+end
+
+local function missingClip(group,host,filter,ids,size)
+    group:AddAuraGroup("Missing",filter,{
+        candidateFilters={includeSpellIDs=ids}, maxFrameCount=1,
+        layout={elementWidth=size+1,elementHeight=size},
+        initializeFrame=function(button) button:SetSize(size+1,size); button:EnableMouse(false) end,
+    })
+    local clip=CreateFrame("Frame",nil,host,"DisableUntrustedLayoutScriptsTemplate")
+    clip:EnableMouse(false)
+    clip:SetClipsChildren(true)
+    clip:SetPoint("TOPLEFT",group,"TOPRIGHT",-1,0)
+    clip:SetPoint("BOTTOMRIGHT",host,"BOTTOMRIGHT")
+    return clip
+end
+
 local function buildAuraWidget(host, id, entry, learned)
     local size = entry.size
     -- Only the outer edit frame handles input. Native aura buttons can still
@@ -742,13 +833,14 @@ local function buildAuraWidget(host, id, entry, learned)
     group:EnableMouse(false)
     host.auraContainer = group
     group:SetPoint("TOPLEFT", host, "TOPLEFT")
-    if entry.whenShown ~= "Missing" then
+    if entry.mode=="combo" or entry.whenShown ~= "Missing" then
         local slot = group:AddAuraSlot("Active", filter, {
             candidateFilters = {includeSpellIDs = ids},
             initializeFrame = function(button)
                 button:ClearAllPoints()
                 button:SetAllPoints(host)
                 button:EnableMouse(false)
+                if entry.mode=="combo" and entry.showBuff==false then return end
                 local icon = button:CreateTexture(nil, "ARTWORK")
                 icon:SetAllPoints(button)
                 icon:SetTexCoord(.07,.93,.07,.93)
@@ -759,10 +851,11 @@ local function buildAuraWidget(host, id, entry, learned)
                 frameArt(button,entry)
                 button.actionBorder:SetAllPoints(host)
                 button.edgeShade:SetAllPoints(host)
-                if numberMode(entry) == "Stacks + swipe" and button.SetDurationCooldown then
+                if (numberMode(entry) == "Stacks + swipe" or (entry.mode=="combo" and entry.showSwipe~=false)) and button.SetDurationCooldown then
                     local swipe = CreateFrame("Cooldown",nil,button,"CooldownFrameTemplate")
                     swipe:SetAllPoints(icon)
                     swipe:SetHideCountdownNumbers(true)
+                    swipe:SetDrawEdge(false)
                     swipe:EnableMouse(false)
                     button:SetDurationCooldown(swipe)
                 end
@@ -776,7 +869,37 @@ local function buildAuraWidget(host, id, entry, learned)
             end,
         })
         assert(slot, "Forever did not create an aura slot")
-        if entry.whenShown ~= "Applied" then
+        if entry.mode=="combo" then
+            local absent=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
+            absent:EnableMouse(false)
+            absent:SetPoint("TOPLEFT",host,"TOPLEFT")
+            local clip=missingClip(absent,host,filter,ids,size)
+            for _,state in ipairs({"ready","cooling"}) do
+                local layer=CreateFrame("Frame",nil,clip)
+                layer:EnableMouse(false)
+                layer:SetAllPoints(host)
+                layer.icon=layer:CreateTexture(nil,"ARTWORK")
+                fitIcon(layer.icon,layer,entry,size)
+                layer.icon:SetTexCoord(.07,.93,.07,.93)
+                layer.icon:SetTexture(select(2,spell(id)) or 134400)
+                frameArt(layer,entry)
+                host[state]=layer
+                layer:Hide()
+            end
+            local layer=host.cooling
+            layer.label=layer:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
+            layer.label:SetPoint("CENTER")
+            styleNumber(layer.label,(entry.textSize or 17)*size/32)
+            layer.timer=CreateFrame("Cooldown",nil,layer,"CooldownFrameTemplate")
+            layer.timer:SetAllPoints(layer.icon)
+            layer.timer:EnableMouse(false)
+            layer.timer:SetHideCountdownNumbers(false)
+            layer.timer:SetDrawSwipe(entry.showSwipe~=false)
+            layer.timer:SetDrawEdge(false)
+            layer.timer:SetDrawBling(false)
+            styleCountdown(layer.timer,entry)
+            absent:SetUnit(unit)
+        elseif entry.whenShown ~= "Applied" then
             local idle = host:CreateTexture(nil,"BACKGROUND")
             idle:SetAllPoints(host)
             fitIcon(idle,host,entry,size)
@@ -789,20 +912,7 @@ local function buildAuraWidget(host, id, entry, learned)
         group:SetUnit(unit)
         return
     end
-    group:AddAuraGroup("Missing", filter, {
-        candidateFilters = {includeSpellIDs = ids},
-        maxFrameCount = 1,
-        layout = {elementWidth = size + 1, elementHeight = size},
-        initializeFrame = function(button)
-            button:SetSize(size + 1, size)
-            button:EnableMouse(false)
-        end,
-    })
-    local clip = CreateFrame("Frame", nil, host, "DisableUntrustedLayoutScriptsTemplate")
-    clip:EnableMouse(false)
-    clip:SetClipsChildren(true)
-    clip:SetPoint("TOPLEFT", group, "TOPRIGHT", -1, 0)
-    clip:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT")
+    local clip=missingClip(group,host,filter,ids,size)
     local icon = clip:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints(host)
     fitIcon(icon,host,entry,size)
@@ -820,6 +930,7 @@ local function configureWidget(id,w,entry)
     local learned = w.spellName and C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(w.spellName)
     local rank = learned and learned.spellID
     local key = table.concat({entry.mode,unitFor(entry),entry.whenShown or "Both",rank or 0,ranks[id] or 0,entry.radius or 0,entry.textSize or 17,numberMode(entry),entry.style or "Action bar",entry.size},":")
+    if entry.mode=="combo" then key=key..tostring(entry.showBuff)..tostring(entry.showSwipe) end
     if w.engineKey == key then return end
     w.engineKey = key
     if w.reminder then w.reminder:Hide(); w.reminder = nil end
@@ -924,7 +1035,7 @@ end
 -- A wand shot can supply a secret shared lockout as a spell's cooldown.
 -- Let the client evaluate its total length without exposing the secret value.
 local lockoutCurves = {}
-local function wandCooldownGate(duration, alpha, zero)
+local function wandCooldownGate(duration, alpha, zero, inverse)
     if not (lastWandShot and GetTime()-lastWandShot < 3 and duration.EvaluateTotalDuration
         and C_CurveUtil and C_CurveUtil.CreateCurve and C_CurveUtil.EvaluateColorValueFromBoolean
         and Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step) then return nil end
@@ -935,17 +1046,18 @@ local function wandCooldownGate(duration, alpha, zero)
     local threshold = math.max(speed, math.max(.75,1.5/(1+haste/100)))+.15
     local key = math.floor(threshold*20+.5)/20
     lockoutCurves[key] = lockoutCurves[key] or {}
-    local curve = lockoutCurves[key][alpha]
+    local index=inverse and -alpha or alpha
+    local curve = lockoutCurves[key][index]
     if not curve then
         curve=C_CurveUtil.CreateCurve()
         curve:SetType(Enum.LuaCurveType.Step)
-        curve:AddPoint(0,0)
-        curve:AddPoint(key,alpha)
-        lockoutCurves[key][alpha]=curve
+        curve:AddPoint(0,inverse and alpha or 0)
+        curve:AddPoint(key,inverse and 0 or alpha)
+        lockoutCurves[key][index]=curve
     end
     local ok, total = pcall(duration.EvaluateTotalDuration,duration,curve,0)
     if not ok then return nil end
-    local success, result=pcall(C_CurveUtil.EvaluateColorValueFromBoolean,zero,0,total)
+    local success, result=pcall(C_CurveUtil.EvaluateColorValueFromBoolean,zero,inverse and alpha or 0,total)
     if success then return result end
 end
 
@@ -990,6 +1102,64 @@ local function colorRestrictedCooldown(w,id,entry,duration)
     if pcall(layer.SetAlpha,layer,alpha) then layer:Show() end
 end
 
+-- These layers sit inside the native absent-buff clip. The active slot
+-- therefore takes precedence even when aura data is restricted in combat.
+local function drawCombo(host,id,entry,now)
+    local ready,cooling=host.ready,host.cooling
+    ready:Hide()
+    cooling:Hide()
+    cooling.timer:Hide()
+    cooling.label:SetText("")
+    local start,length=cooldown(id)
+    local shared=sharedCooldown(id,start,length)
+    colorIcon(cooling.icon,id,entry,true)
+    if shared~=nil then
+        local remaining=shared and 0 or math.max(0,start+length-now)
+        if remaining>0 and entry.showCooling~=false then
+            cooling.label:SetText(tostring(math.ceil(remaining)))
+            if entry.showSwipe~=false then
+                cooling.timer:SetHideCountdownNumbers(true)
+                cooling.timer:SetCooldown(start,length)
+                cooling.timer:Show()
+            end
+            cooling:SetAlpha(1)
+            cooling:Show()
+        elseif remaining==0 and entry.showReady then
+            ready:SetAlpha(1)
+            ready:Show()
+        end
+        return
+    end
+    local getDuration=C_Spell and C_Spell.GetSpellCooldownDuration
+    if not getDuration then return end
+    local ok,d=pcall(getDuration,id,true)
+    if not ok or not readable(d) then return end
+    local success,zero=pcall(d.IsZero,d)
+    if not success then return end
+    for _,state in ipairs({"ready","cooling"}) do
+        local isReady=state=="ready"
+        if (isReady and entry.showReady) or (not isReady and entry.showCooling~=false) then
+            local alpha=wandCooldownGate(d,1,zero,isReady)
+            if not (issecretvalue and issecretvalue(alpha)) and alpha==nil then
+                if readable(zero)~=nil then alpha=(zero==isReady) and 1 or 0
+                elseif C_CurveUtil and C_CurveUtil.EvaluateColorValueFromBoolean then
+                    local valid,value=pcall(C_CurveUtil.EvaluateColorValueFromBoolean,zero,isReady and 1 or 0,isReady and 0 or 1)
+                    if valid then alpha=value end
+                end
+            end
+            if (issecretvalue and issecretvalue(alpha)) or alpha~=nil then
+                local layer=host[state]
+                layer:SetAlpha(alpha)
+                layer:Show()
+                if not isReady then
+                    cooling.timer:SetHideCountdownNumbers(false)
+                    if pcall(cooling.timer.SetCooldownFromDurationObject,cooling.timer,d) then cooling.timer:Show() end
+                end
+            end
+        end
+    end
+end
+
 local function draw()
     setAnchor()
     local now = GetTime()
@@ -1015,6 +1185,7 @@ local function draw()
             if w.actionBorder then w.actionBorder:Hide() end
             if w.edgeShade then w.edgeShade:Hide() end
             w.reminder:Show()
+            if entry.mode=="combo" and w.reminder.cooling then drawCombo(w.reminder,id,entry,now) end
             w.icon:Hide()
             w.label:SetText("")
             w:SetAlpha(entry.alpha)
@@ -1137,6 +1308,10 @@ end
 
 local function insert(id, mode, x, y)
     db[id] = {mode = mode, x = x, y = y - 100, size = 32, alpha = 1, screenAnchored = true}
+    local inferred,unit,whenShown,number = trackingDefaults(id)
+    if inferred==mode then
+        db[id].unit,db[id].whenShown,db[id].number=unit,whenShown,number
+    end
     make(id, db[id])
 end
 
@@ -1703,7 +1878,7 @@ local function registerOptions()
     local cells, pageSize = {}, 14
     local counter=caption("",64,-167)
     preview:SetPoint("TOP",title,"BOTTOM",0,-6)
-    local kind=choice("Track",16,-375,188,{"Buff","Debuff","Cooldown"})
+    local kind=choice("Track",16,-375,188,{"Buff","Debuff","Cooldown","Buff + cooldown"})
     local unit=choice("Watch on",248,-375,188,{"Self","Target"})
     local cdStyle=choice("Cooldown color",248,-375,188,{"Original","Grayscale","Custom"})
     local swatch=CreateFrame("Button",nil,panel,"BackdropTemplate")
@@ -1712,8 +1887,42 @@ local function registerOptions()
     swatch:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1})
     swatch:SetBackdropBorderColor(.85,.72,.45,1)
     swatch:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square","ADD")
+    local rule=choice("Show when",16,-428,188,{"Applied","Absent","Both"})
+    local numbers=choice("Show number",248,-428,188,{"Duration","Stacks","Stacks + swipe","None"})
+    local states={}
+    for i,option in ipairs({
+        {"showBuff","Buff active","Show the icon and the time left on your buff while it is active."},
+        {"showCooling","On cooldown","After the buff ends, show how long you must wait before you can use the ability again."},
+        {"showReady","Ready","Show the icon without a timer when the buff is inactive and the ability is ready to use."},
+        {"showSwipe","Show swipe","Draw a radial sweep across the icon as the buff or cooldown counts down. Turn this off to keep just the countdown number."},
+    }) do
+        local check=CreateFrame("CheckButton",nil,panel,"UICheckButtonTemplate")
+        check:SetSize(24,24)
+        check:SetPoint("TOPLEFT",panel,"TOPLEFT",16+(i-1)%2*232,-427-math.floor((i-1)/2)*27)
+        local label=check:CreateFontString(nil,"OVERLAY","GameFontHighlight")
+        label:SetPoint("LEFT",check,"RIGHT",2,0)
+        label:SetText(option[2])
+        check:SetHitRectInsets(0,-math.ceil(label:GetStringWidth())-4,0,0)
+        local title,description=option[2],option[3]
+        check:SetScript("OnEnter",function(self)
+            GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+            GameTooltip:SetText(title)
+            GameTooltip:AddLine(description,1,1,1,true)
+            GameTooltip:Show()
+        end)
+        check:SetScript("OnLeave",function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+        check:SetChecked(i~=3)
+        check:SetScript("OnClick",function() if applyLive then applyLive(false) end end)
+        states[option[1]]=check
+    end
     local function showColorControls(entry)
-        local cd=kind:GetChoice()=="Cooldown"
+        local combo=kind:GetChoice()=="Buff + cooldown"
+        local cd=combo or kind:GetChoice()=="Cooldown"
+        rule:ShowChoice(not combo)
+        numbers:ShowChoice(not combo)
+        for _,check in pairs(states) do check:SetShown(combo) end
         unit:ShowChoice(not cd)
         cdStyle:ShowChoice(cd)
         swatch:SetShown(cd and cdStyle:GetChoice()=="Custom")
@@ -1728,7 +1937,7 @@ local function registerOptions()
     swatch:SetScript("OnLeave",function() GameTooltip:Hide() end)
     swatch:SetScript("OnClick",function()
         local id,entry=selected,db[selected]
-        if not entry or entry.mode~="cd" or not ColorPickerFrame or not ColorPickerFrame.SetupColorPickerAndShow then return end
+        if not entry or (entry.mode~="cd" and entry.mode~="combo") or not ColorPickerFrame or not ColorPickerFrame.SetupColorPickerAndShow then return end
         GameTooltip:Hide()
         local previous=entry.cdTint
         local rgb=previous or defaultTint
@@ -1748,8 +1957,6 @@ local function registerOptions()
         })
     end)
     showColorControls(nil)
-    local rule=choice("Show when",16,-428,188,{"Applied","Absent","Both"})
-    local numbers=choice("Show number",248,-428,188,{"Duration","Stacks","Stacks + swipe","None"})
     local size=slider("Size",16,-487,8,128)
     local alpha=slider("Opacity %",248,-487,0,100)
     local radius=slider("Radius",16,-539,0,16)
@@ -1790,27 +1997,27 @@ local function registerOptions()
         selected=id
         local e=db[id] or PriestIndicatorsDisabled[id]
         title:SetText((id and spell(id)) or "Drop a spell into Tracked spells")
-        kind:SetChoice(e and (e.mode=="dot" and "Debuff" or e.mode=="cd" and "Cooldown") or "Buff")
-        if not e and id and not weaponTrackers[id] then
-            local harmful = C_Spell.IsSpellHarmful or IsHarmfulSpell
-            if harmful and harmful(id) then kind:SetChoice("Debuff") end
+        local mode,watch,whenShown,number
+        if e then
+            mode,watch,whenShown,number=e.mode,unitFor(e),e.whenShown or "Both",numberMode(e)
+        else
+            mode,watch,whenShown,number=trackingDefaults(id)
         end
-        unit:SetChoice((e and unitFor(e)=="target" or not e and kind:GetChoice()=="Debuff") and "Target" or "Self")
-        rule:SetChoice(e and (e.whenShown=="Missing" and "Absent" or e.whenShown or "Both") or "Both")
-        numbers:SetChoice(e and numberMode(e) or "Duration")
-        if not e and (blastCasts[id] or id == 400573 or wrathCasts[id]) then
-            kind:SetChoice(wrathCasts[id] and "Cooldown" or "Debuff")
-            unit:SetChoice("Self")
-            rule:SetChoice("Applied")
-            numbers:SetChoice(wrathCasts[id] and "Duration" or "Stacks + swipe")
-        end
+        kind:SetChoice(mode=="combo" and "Buff + cooldown" or mode=="dot" and "Debuff" or mode=="cd" and "Cooldown" or "Buff")
+        unit:SetChoice(watch=="target" and "Target" or "Self")
+        rule:SetChoice(whenShown=="Missing" and "Absent" or whenShown)
+        numbers:SetChoice(number)
         size:LoadNumber(e and e.size or 32)
         alpha:LoadNumber(math.floor((e and e.alpha or 1)*100+.5))
         radius:LoadNumber(e and e.radius or 0)
         font:LoadNumber(e and e.textSize or 17)
         combatMode:SetChoice(e and combatVisibility(e) or "Always")
         appearance:SetChoice(e and e.style or "Action bar")
-        cdStyle:SetChoice(cooldownColor(id,e))
+        states.showBuff:SetChecked(not e or e.showBuff~=false)
+        states.showCooling:SetChecked(not e or e.showCooling~=false)
+        states.showReady:SetChecked(e and e.showReady or false)
+        states.showSwipe:SetChecked(not e or e.showSwipe~=false)
+        cdStyle:SetChoice(mode=="combo" and not (e and e.cdColor) and "Grayscale" or cooldownColor(id,e))
         showColorControls(e)
         local selectedScope = id and defaultScope(id,e) or "character"
         scope:SetChoice(selectedScope=="all" and "All characters" or "This character")
@@ -2111,7 +2318,7 @@ local function registerOptions()
         if not s or s<8 or s>128 or not a or a<0 or a>100 or not r or r<0 or r>16 or r~=math.floor(r) or not f or f<8 or f>28 then
             status:SetText("Check the size, opacity, radius and text ranges."); return
         end
-        local mode=weaponTrackers[selected] and "weapon" or kind:GetChoice()=="Debuff" and "dot" or kind:GetChoice()=="Cooldown" and "cd" or "buff"
+        local mode=weaponTrackers[selected] and "weapon" or kind:GetChoice()=="Buff + cooldown" and "combo" or kind:GetChoice()=="Debuff" and "dot" or kind:GetChoice()=="Cooldown" and "cd" or "buff"
         local creating = not db[selected]
         if creating then
             local y=unit:GetChoice()=="Target" and 60 or -60
@@ -2122,13 +2329,18 @@ local function registerOptions()
             insert(selected,mode,right and right+6+s/2 or 0,y)
         end
         local e=db[selected]
+        if mode=="combo" and e.mode~="combo" and not e.cdColor then cdStyle:SetChoice("Grayscale") end
         e.mode,e.unit=mode,unit:GetChoice()=="Target" and "target" or "player"
         e.whenShown=rule:GetChoice()=="Absent" and "Missing" or rule:GetChoice()
         e.number=numbers:GetChoice()
         e.combatVisibility=combatMode:GetChoice()
         e.combatOnly=nil
         e.style=appearance:GetChoice()
-        if mode=="cd" then e.cdColor=cdStyle:GetChoice() end
+        if mode=="combo" then
+            e.unit,e.whenShown,e.number="player","Applied","Duration"
+            for key,check in pairs(states) do e[key]=not not check:GetChecked() end
+        end
+        if mode=="cd" or mode=="combo" then e.cdColor=cdStyle:GetChoice() end
         showColorControls(e)
         local previousScope=defaultScope(selected,e)
         e.scope=scope:GetChoice()=="All characters" and "all" or "character"
@@ -2316,14 +2528,7 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         local newCharacter = not db
         if not db then db = {}; PriestIndicatorsDB = db end
         PriestIndicatorsDisabled=PriestIndicatorsDisabled or {}
-        local function addCopies(entries)
-            for id,template in pairs(entries) do
-                if not db[id] and not PriestIndicatorsDisabled[id] then
-                    db[id]=copyEntry(template)
-                end
-            end
-        end
-        addCopies(templates.all)
+        importSharedTrackers(templates.all, db, PriestIndicatorsDisabled, class)
 
         if newCharacter then
             for id, entry in pairs(db) do make(id, entry) end
