@@ -8,11 +8,12 @@ local presets = {
 local db, editing
 local widgets, active = {}, {}
 local classSpellIDs = {}
-local blastCasts, wrathCasts = {}, {}
+local blastCasts, wrathCasts, rankFamilyByID = {}, {}, {}
 for _, ids in pairs(addon.classSpells) do
     for _, id in ipairs(ids) do classSpellIDs[id] = true end
 end
 for _, family in ipairs(addon.rankFamilies) do
+    for _, id in ipairs(family) do rankFamilyByID[id] = family end
     local casts = family[1] == 400574 and blastCasts or family[1] == 1326079 and wrathCasts
     if casts then
         for _, id in ipairs(family) do casts[id] = true end
@@ -150,8 +151,8 @@ local function secondsOnly()
 end
 
 local function positionAura(w, entry)
-    w:ClearAllPoints()
-    w:SetPoint("CENTER", UIParent, "CENTER", entry.x, entry.y)
+    w.viewport:ClearAllPoints()
+    w.viewport:SetPoint("CENTER", UIParent, "CENTER", entry.x, entry.y)
 end
 
 -- The action-bar atlas has transparent margins. The gold border spans
@@ -176,6 +177,7 @@ local function layout(w, entry)
     w:SetSize(entry.size, entry.size)
     fitIcon(w.icon,w,entry,entry.size)
     local visible = frameSize(entry)
+    w.viewport:SetSize(visible,visible)
     w.editHighlight:SetSize(visible,visible)
     if not w.reminder or editing then frameArt(w,entry)
     else
@@ -187,7 +189,7 @@ local function layout(w, entry)
     tintAura(w)
     w.editHighlight:SetShown(editing == true)
     w:EnableMouse(editing == true)
-    w:SetFrameStrata(editing and "DIALOG" or "MEDIUM")
+    w.viewport:SetFrameStrata(editing and "DIALOG" or "MEDIUM")
 end
 
 -- A row has one shared key (the leftmost spell ID). Store real positions as
@@ -473,9 +475,15 @@ local function setAnchor()
     end
 end
 local function make(id, entry)
-    local w = CreateFrame("Frame", nil, UIParent)
+    -- Clip the entire render tree (including native slots and cooldowns)
+    -- to the visible rectangle used by row layout and HUD snapping.
+    local viewport = CreateFrame("Frame", nil, UIParent)
+    viewport:SetClipsChildren(true)
+    viewport:EnableMouse(false)
+    local w = CreateFrame("Frame", nil, viewport)
+    w.viewport = viewport
+    w:SetPoint("CENTER",viewport,"CENTER")
     widgets[id] = w
-    w:SetFrameStrata("MEDIUM")
     w:SetMovable(true)
     w:RegisterForDrag("LeftButton")
     w.icon = w:CreateTexture(nil, "ARTWORK")
@@ -495,7 +503,7 @@ local function make(id, entry)
     })
     w.editHighlight:Hide()
     w.timer = CreateFrame("Cooldown", nil, w, "CooldownFrameTemplate")
-    w.timer:SetAllPoints()
+    w.timer:SetAllPoints(w.icon)
     w.timer:EnableMouse(false)
     w.timer:Hide()
     -- A child Cooldown draws above its parent's font strings. Keep stacks on top.
@@ -523,6 +531,7 @@ end
 -- never the separate triggered spell that applies the debuff (400573).
 local BLAST_DURATION, WRATH_COOLDOWN = 18, 6
 local blast, wrathEnd, lastCastGUID, lastBlastAt, lastIncreaseAt
+local lastWandShot
 local function arcaneCast(guid, id)
     id, guid = readable(id), readable(guid)
     if not id or not (blastCasts[id] or wrathCasts[id]) then return false end
@@ -579,7 +588,8 @@ end
 local function scan(unit, filter)
     for i = 1, 255 do
         local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, filter)
-        if not ok or not readable(aura) then break end
+        if not ok or (issecretvalue and issecretvalue(aura)) then return false end
+        if not aura then return true end
         local name, spellID = readable(aura.name), readable(aura.spellId)
         local caster = readable(aura.sourceUnit)
         local owned = caster == "player" or readable(aura.isFromPlayerOrPlayerPet)
@@ -594,6 +604,7 @@ local function scan(unit, filter)
             end
         end
     end
+    return true
 end
 
 local function refresh()
@@ -601,24 +612,34 @@ local function refresh()
     wipe(unknown)
     local restricted = C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
     for id, w in pairs(widgets) do w.spellName, w.texture = spell(id) end
+    local scanned = {}
     if not restricted then
-        scan("player", "HELPFUL")
-        scan("player", "HARMFUL")
+        scanned.playerHelpful = scan("player", "HELPFUL")
+        scanned.playerHarmful = scan("player", "HARMFUL")
         if UnitExists("target") then
-            scan("target", "HELPFUL")
-            scan("target", "HARMFUL|PLAYER")
-            scan("target", "HARMFUL")
+            scanned.targetHelpful = scan("target", "HELPFUL")
+            scanned.targetOwned = scan("target", "HARMFUL|PLAYER")
+            scanned.targetHarmful = scan("target", "HARMFUL")
         end
     end
     for id, entry in pairs(db) do
         local unit = unitFor(entry)
-        if entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] and UnitExists(unit) then
+        if entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] and not UnitExists(unit) then
+            unknown[id] = true
+        elseif entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] then
             local name = widgets[id].spellName
             local known = name and C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(name)
             local rank = ranks[id] or (known and known.spellID) or id
             if arcaneBlastSelf(id, entry) then rank = 400573 end
             local hidden = restricted and C_Secrets.ShouldSpellAuraBeSecret and C_Secrets.ShouldSpellAuraBeSecret(rank)
-            unknown[id] = restricted
+            local dot = entry.mode == "dot" or arcaneBlastSelf(id, entry)
+            local scanOK
+            if unit == "player" then
+                if dot then scanOK=scanned.playerHarmful else scanOK=scanned.playerHelpful end
+            elseif unit == "target" then
+                if dot then scanOK=scanned.targetHarmful and scanned.targetOwned else scanOK=scanned.targetHelpful end
+            end
+            unknown[id] = restricted or not scanOK
             if not hidden then
                 local dot = entry.mode == "dot" or arcaneBlastSelf(id, entry)
                 local filter = dot and (unit == "target" and "HARMFUL|PLAYER" or "HARMFUL") or "HELPFUL"
@@ -648,7 +669,7 @@ local function refresh()
         end
         if arcaneBlastSelf(id, entry) then
             active[id] = blastAura(active[id], restricted)
-            unknown[id] = false
+            unknown[id] = restricted and not active[id] or false
         end
     end
 end
@@ -711,6 +732,7 @@ local function buildAuraWidget(host, id, entry, learned)
     local filter = "HELPFUL"
     if entry.mode == "dot" or arcaneBlastSelf(id, entry) then filter = unit == "target" and "HARMFUL|PLAYER" or "HARMFUL" end
     local ids = {[id]=true}
+    for _, rank in ipairs(rankFamilyByID[id] or {}) do ids[rank] = true end
     if arcaneBlastSelf(id, entry) then ids[400573] = true end
     for _, rank in ipairs(priestRanks[id] or {}) do ids[rank] = true end
     if learned then ids[learned] = true end
@@ -731,18 +753,22 @@ local function buildAuraWidget(host, id, entry, learned)
                 icon:SetAllPoints(button)
                 icon:SetTexCoord(.07,.93,.07,.93)
                 button:SetIcon(icon)
-                fitIcon(icon,button,entry,size)
+                -- The native slot can have its own layout bounds. Anchor the
+                -- visible artwork to the same host as the custom indicators.
+                fitIcon(icon,host,entry,size)
                 frameArt(button,entry)
+                button.actionBorder:SetAllPoints(host)
+                button.edgeShade:SetAllPoints(host)
                 if numberMode(entry) == "Stacks + swipe" and button.SetDurationCooldown then
                     local swipe = CreateFrame("Cooldown",nil,button,"CooldownFrameTemplate")
-                    swipe:SetAllPoints(button)
+                    swipe:SetAllPoints(icon)
                     swipe:SetHideCountdownNumbers(true)
                     swipe:EnableMouse(false)
                     button:SetDurationCooldown(swipe)
                 end
                 if numberMode(entry) ~= "None" then
                     local text = button:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-                    text:SetPoint("CENTER")
+                    text:SetPoint("CENTER",host,"CENTER")
                     styleNumber(text,(entry.textSize or 17)*size/32)
                     if numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe" then button:SetApplicationCount(text,nil)
                     else button:SetDurationText(text,secondsOnly()) end
@@ -797,7 +823,10 @@ local function configureWidget(id,w,entry)
     if w.engineKey == key then return end
     w.engineKey = key
     if w.reminder then w.reminder:Hide(); w.reminder = nil end
-    if entry.mode == "cd" or entry.mode == "weapon" or arcaneBlastSelf(id, entry) then return end
+    -- Spell-ID filters cannot reliably detect secret harmful auras on the
+    -- player. A native missing slot would incorrectly claim they are absent.
+    if entry.mode == "cd" or entry.mode == "weapon" or arcaneBlastSelf(id, entry)
+        or (entry.mode == "dot" and unitFor(entry) == "player" and entry.whenShown ~= "Applied") then return end
     local host = CreateFrame("Frame", nil, w, "DisableUntrustedLayoutScriptsTemplate")
     local ok, err = pcall(buildAuraWidget,host,id,entry,rank)
     if ok then w.reminder = host
@@ -892,6 +921,34 @@ local function cooldownGate(duration, alpha)
     return false
 end
 
+-- A wand shot can supply a secret shared lockout as a spell's cooldown.
+-- Let the client evaluate its total length without exposing the secret value.
+local lockoutCurves = {}
+local function wandCooldownGate(duration, alpha, zero)
+    if not (lastWandShot and GetTime()-lastWandShot < 3 and duration.EvaluateTotalDuration
+        and C_CurveUtil and C_CurveUtil.CreateCurve and C_CurveUtil.EvaluateColorValueFromBoolean
+        and Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step) then return nil end
+    local speed = UnitRangedDamage and readable(UnitRangedDamage("player"))
+    local haste = UnitSpellHaste and readable(UnitSpellHaste("player")) or 0
+    if type(speed) ~= "number" or speed <= 0 or speed >= 5
+        or type(haste) ~= "number" or haste <= -100 then return nil end
+    local threshold = math.max(speed, math.max(.75,1.5/(1+haste/100)))+.15
+    local key = math.floor(threshold*20+.5)/20
+    lockoutCurves[key] = lockoutCurves[key] or {}
+    local curve = lockoutCurves[key][alpha]
+    if not curve then
+        curve=C_CurveUtil.CreateCurve()
+        curve:SetType(Enum.LuaCurveType.Step)
+        curve:AddPoint(0,0)
+        curve:AddPoint(key,alpha)
+        lockoutCurves[key][alpha]=curve
+    end
+    local ok, total = pcall(duration.EvaluateTotalDuration,duration,curve,0)
+    if not ok then return nil end
+    local success, result=pcall(C_CurveUtil.EvaluateColorValueFromBoolean,zero,0,total)
+    if success then return result end
+end
+
 local function combatVisibility(entry)
     return entry.combatVisibility or (entry.combatOnly and "Combat only" or "Always")
 end
@@ -967,7 +1024,7 @@ local function draw()
             frameArt(w,entry)
             w.icon:Show()
             local remaining, label, show = nil, "", false
-            local nativeCooldownGate, restrictedBoth
+            local nativeCooldownGate, restrictedBoth, nativeZero
             if entry.mode == "cd" then unknown[id] = false end
             if entry.mode == "weapon" then
                 local present, timeLeft, charges = weaponPoison(id)
@@ -994,7 +1051,7 @@ local function draw()
                 local zero
                 if durationObject then
                     local ok, value=pcall(durationObject.IsZero,durationObject)
-                    if ok then zero=readable(value) end
+                    if ok then nativeZero=value; zero=readable(value) end
                 end
                 if zero == nil and durationObject and entry.whenShown ~= "Missing" then
                     if entry.whenShown == "Applied" then nativeCooldownGate = durationObject
@@ -1047,9 +1104,12 @@ local function draw()
                 end
                 local stacks = readable(aura.applications)
                 if (numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe") and not stacks and instance and C_UnitAuras.GetAuraApplicationDisplayCount then
-                    label = C_UnitAuras.GetAuraApplicationDisplayCount(unitFor(entry), instance, 1, 999)
+                    local ok,value = pcall(C_UnitAuras.GetAuraApplicationDisplayCount,unitFor(entry),instance,1,999)
+                    if ok then label=value else label="?" end
                 end
                 if (numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe") and stacks then label = tostring(math.max(1, stacks)) end
+                if (numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe")
+                    and not stacks and (not instance or not C_UnitAuras.GetAuraApplicationDisplayCount) then label = "?" end
             end
             if remaining and numberMode(entry) == "Duration" then
                 label = tostring(math.max(0, math.ceil(remaining)))
@@ -1060,11 +1120,14 @@ local function draw()
             w:SetAlpha(entry.alpha * (missing and .45 or 1))
             if restrictedBoth then colorRestrictedCooldown(w,id,entry,restrictedBoth) end
             if nativeCooldownGate then
-                local ok, gate = cooldownGate(nativeCooldownGate, entry.alpha)
+                local gate = wandCooldownGate(nativeCooldownGate,entry.alpha,nativeZero)
+                local ok = (issecretvalue and issecretvalue(gate)) or gate ~= nil
+                if not ok then ok,gate = cooldownGate(nativeCooldownGate, entry.alpha) end
                 if ok and (issecretvalue and issecretvalue(gate) or gate ~= nil) then w:SetAlpha(gate) end
             end
             if show then w.label:SetText(label) elseif unknown[id] and entry.mode ~= "cd" then w.label:SetText("?") else w.label:SetText("") end
-            if editing or nativeCooldownGate or (entry.mode == "weapon" and unknown[id]) or not entry.whenShown or entry.whenShown == "Both"
+            if editing or nativeCooldownGate or (entry.mode == "weapon" and unknown[id])
+                or ((not entry.whenShown or entry.whenShown == "Both") and (show or not unknown[id]))
                 or (show and entry.whenShown == "Applied") or (not show and not unknown[id] and entry.whenShown == "Missing") then
                 w:Show()
             else w:Hide() end
@@ -1079,6 +1142,7 @@ end
 
 local function help()
     print("/pi edit (drag icons), /pi lock, /pi list")
+    print("/pi diagnose <tracked spell ID>")
     print("/pi size <ID or all> <8-128>, /pi opacity <ID or all> <0-100>")
     print("/pi add <spell ID> <dot|buff|stacks|present|cd>, /pi remove <ID>")
 end
@@ -1087,7 +1151,45 @@ SLASH_PRIESTINDICATORS1 = "/pi"
 SlashCmdList.PRIESTINDICATORS = function(input)
     local cmd, key, value = input:lower():match("^%s*(%S*)%s*(%S*)%s*(%S*)%s*$")
     local id = tonumber(key)
-    if cmd == "arcane" then
+    if cmd == "diagnose" then
+        local entry = id and db and db[id]
+        if not entry then
+            print("SpellCue: use /pi list to find a tracked ID, then /pi diagnose <ID>.")
+            return
+        end
+        refresh()
+        local w, aura = widgets[id], active[id]
+        print("SpellCue diagnostic:", w.spellName or id, "ID", id)
+        print("  Settings:", entry.mode, unitFor(entry), entry.whenShown or "Both",
+            numberMode(entry), combatVisibility(entry))
+        local restricted = C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
+        print("  Combat:", UnitAffectingCombat("player") and "yes" or "no",
+            "aura restrictions:", readable(restricted) == nil and "unavailable"
+                or restricted and "active" or "inactive")
+        if entry.mode == "weapon" then
+            local present, seconds, charges = weaponPoison(id)
+            print("  Weapon enchant:", present == nil and "unavailable" or present and "applied" or "missing",
+                "seconds:", seconds or "unavailable", "charges:", charges or "unavailable")
+        elseif entry.mode == "cd" then
+            local start, duration = cooldown(id)
+            local shared = sharedCooldown(id,start,duration)
+            print("  Cooldown API:", (start == nil or duration == nil) and "unavailable"
+                or duration > 0 and "active" or "ready", "shared lockout:",
+                shared == nil and "unavailable" or shared and "yes" or "no")
+            if wrathCasts[id] then
+                print("  Cast-based remaining:", wrathEnd and math.max(0,math.ceil(wrathEnd-GetTime())) or 0)
+            end
+        else
+            print("  Direct aura:", not UnitExists(unitFor(entry)) and "unit unavailable"
+                or aura and "applied" or unknown[id] and "unavailable" or "not found",
+                "native display:", w.reminder and "configured; live state may be hidden" or "not configured")
+            if aura then
+                local spellID, count = readable(aura.spellId), readable(aura.applications)
+                print("  Aura ID:", spellID or "unavailable", "stacks:", count or "unavailable")
+            end
+        end
+        return
+    elseif cmd == "arcane" then
         refresh()
         local now = GetTime()
         print("SpellCue: Arcane Blast", blast and blast.applications or 0, "stacks,",
@@ -2180,6 +2282,7 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     if event == "PLAYER_LOGOUT" then
         return
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if readable(spellID)==5019 then lastWandShot=GetTime(); return end
         if not arcaneCast(castGUID, spellID) then return end
     elseif event == "PLAYER_DEAD" then
         blast, lastIncreaseAt, lastBlastAt = nil, nil, nil
@@ -2275,8 +2378,8 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         frame:RegisterEvent("PLAYER_LOGOUT")
         frame:RegisterEvent("PLAYER_REGEN_ENABLED")
         frame:RegisterEvent("PLAYER_REGEN_DISABLED")
+        frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
         if class == "MAGE" then
-            frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
             frame:RegisterEvent("PLAYER_DEAD")
         end
         registerOptions()

@@ -48,17 +48,19 @@ Blizzard frame later does not move a SpellCue icon.
 ## Combat limitations
 
 WoW Forever restricts access to some aura and cooldown information during
-combat. SpellCue uses native aura displays where available. Arcane Blast stacks
-and Arcane Wrath's cooldown use a timer based on successful casts, so they can
-temporarily differ from the actual game state if the addon misses an event,
-such as after reloading in combat. Weapon poison trackers are available for
-main and off hand separately.
+combat. SpellCue uses the game's native displays where available. Some
+trackers use observed events to estimate their state and may temporarily differ
+from the game, particularly after reloading during combat.
+When a self-debuff's state cannot be read, an absent-only or both-states
+tracker is hidden until its state becomes available again.
 
 ## Troubleshooting and bug reports
 
-Try `/reload` after updating addon files. `/pi status` reports tracked aura
-states, `/pi arcane` reports Arcane Blast and Arcane Wrath, and `/pi poison`
-reports weapon enchant detection. These diagnostics print locally in chat.
+Try `/reload` after updating addon files. If an aura is not appearing as
+expected, `/pi list` shows tracked IDs and `/pi diagnose <ID>` prints its
+settings and available detection information locally in chat. Restricted
+values are reported as unavailable. A configured native display does not
+guarantee that the effect is currently active.
 
 Report bugs through [GitHub Issues](https://github.com/calvinhoffer/SpellCue/issues).
 Include your WoW version, character class, affected spell, the settings used,
@@ -71,3 +73,15 @@ public, so remove character names and other information you don't want shared.
 SpellCue's original code is provided under the terms in [LICENSE](LICENSE).
 Spell rank data attribution is in [SpellRankData-LICENSE.txt](SpellRankData-LICENSE.txt).
 World of Warcraft and its game assets belong to Blizzard Entertainment.
+
+## Developer tests
+
+From the addon folder on Windows, run
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1`.
+This runner uses the Lua 5.1 DLL installed with OBS Studio at
+`C:\Program Files\obs-studio\bin\64bit\lua51.dll`. With a standalone Lua
+5.1 installation, run `lua tests/suite.lua` instead. Tests use mocked WoW APIs
+and cannot verify actual in-game restrictions, visuals or spell data.
+The suite also supports temporary in-memory fault injection with
+`SPELLCUE_TEST_MUTATION` set to `wand`, `stacks` or `weapon`. Each should
+make its corresponding regression test fail. The source files are not changed.
