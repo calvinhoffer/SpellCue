@@ -5,4 +5,5 @@
 ## SavedVariablesPerCharacter: PriestIndicatorsDB, PriestIndicatorsDisabled, PriestIndicatorsLayoutVersion, PriestIndicatorsMinimapAngle
 ClassSpells.lua
 SharedMigration.lua
+QuickSetup.lua
 Indicators.lua

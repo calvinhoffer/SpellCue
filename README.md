@@ -19,6 +19,14 @@ saved-variable names remain in use to preserve existing settings.
 
 ## Track an effect
 
+**Quick Setup (experimental)** lets you add several spells in one session.
+Open SpellCue settings, select **Quick Setup**, then press the abilities on
+your action bars using the mouse or your keybindings. A successful cast is
+unnecessary for an observed action button press. Select **Finish** or press
+**Esc** to add the recorded spells using the usual tracking defaults, or
+select **Cancel** to discard the recording. Existing trackers keep their
+settings. Macro and spellbook capture depend on what the client exposes.
+
 When you first track an effect, SpellCue suggests settings from its spell
 family or readable active aura data. Common upkeep buffs start as missing-buff
 reminders. Known target damage-over-time effects start with a duration timer.
