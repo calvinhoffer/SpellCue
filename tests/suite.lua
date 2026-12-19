@@ -161,6 +161,31 @@ test("native cooldown digits scale on resize and follow the number-size setting"
     assert(text.fontHeight==height*2*12/17)
     layout(w,PriestIndicatorsDB[2136])
 end)
+test("layout preview displays hidden trackers with examples and restores live visibility",function()
+    local draw=up(event,"draw")
+    local w=widgets[400574]
+    local e=PriestIndicatorsDB[400574]
+    local visibility=e.combatVisibility
+    e.combatVisibility="Combat only"
+    draw()
+    assert(not w.shown)
+    local slot
+    for i=1,100 do
+        if debug.getupvalue(draw,i)=="previewStarted" then slot=i; break end
+    end
+    debug.setupvalue(draw,assert(slot),now-2)
+    draw()
+    assert(w.shown and w.label.text=="3" and w.previewSwipe.shown)
+    assert(widgets[2136].shown and widgets[2136].label.text=="10")
+    now=now+1
+    draw()
+    assert(widgets[2136].label.text=="9")
+    debug.setupvalue(draw,slot,nil)
+    draw()
+    assert(not w.shown and not w.previewSwipe.shown)
+    now=now-1
+    e.combatVisibility=visibility
+end)
 test("shared trackers respect class ownership and preserve character choices",function()
     local import=up(event,"importSharedTrackers")
     local shared={[12536]={scope="all",size=32},[1248406]={scope="all"},[1459]={scope="all"}}

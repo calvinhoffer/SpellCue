@@ -48,6 +48,10 @@ general effects such as food buffs across classes.
 
 ## Arrange icons
 
+Right-click the SpellCue minimap icon and choose **Preview layout** to see
+every tracked icon in its saved position, with sample timers and stacks.
+Press **Esc** or click **End preview** to return to live tracking.
+
 Click **Edit aura layout** at the top of SpellCue's settings. Drag icons to
 move them. Dropping icons side by side groups them into a row. Click a grouped
 icon and choose **Ungroup row** to separate them. Click an icon to edit its

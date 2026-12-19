@@ -6,6 +6,7 @@ local presets = {
     {14914, "dot", 38, 60},
 }
 local db, editing
+local previewStarted, previewExit
 local widgets, active = {}, {}
 -- Triggered effects can have their own ID outside the class skill lines.
 local classSpellIDs = {
@@ -1160,12 +1161,58 @@ local function drawCombo(host,id,entry,now)
     end
 end
 
+local function drawPreview(w,id,entry,now)
+    if w.reminder then w.reminder:Hide() end
+    frameArt(w,entry)
+    local mode=entry.mode
+    local missing=entry.whenShown=="Missing" and mode~="cd" and mode~="combo"
+    local timed=not missing and not (mode=="cd" and entry.whenShown=="Missing")
+    local cooling=mode=="cd" and timed
+    if mode=="combo" then
+        cooling=entry.showBuff==false and entry.showCooling~=false
+        timed=entry.showBuff~=false or cooling
+    end
+    local number=numberMode(entry)
+    local start=now-(now-previewStarted)%12
+    local label=""
+    if timed then
+        if number=="Stacks" or number=="Stacks + swipe" then label="3"
+        elseif number=="Duration" then label=tostring(math.ceil(start+12-now)) end
+    end
+    w.icon:SetTexture(w.texture or 134400)
+    colorIcon(w.icon,id,entry,cooling,missing)
+    w.icon:Show()
+    w.label:SetText(label)
+    w:SetAlpha(entry.alpha*(missing and .45 or 1))
+    local swipe=timed and (number=="Stacks + swipe" or mode=="combo" and entry.showSwipe~=false)
+    if swipe then
+        if not w.previewSwipe then
+            w.previewSwipe=CreateFrame("Cooldown",nil,w,"CooldownFrameTemplate")
+            w.previewSwipe:SetAllPoints(w.icon)
+            w.previewSwipe:EnableMouse(false)
+            w.previewSwipe:SetFrameLevel(w.timer:GetFrameLevel())
+            w.previewSwipe:SetHideCountdownNumbers(true)
+            w.previewSwipe:SetDrawEdge(false)
+            w.previewSwipe:SetDrawBling(false)
+        end
+        if w.previewCycle~=start then
+            w.previewSwipe:SetCooldown(start,12)
+            w.previewCycle=start
+        end
+        w.previewSwipe:Show()
+    elseif w.previewSwipe then
+        w.previewSwipe:Hide()
+    end
+    w:Show()
+end
+
 local function draw()
     setAnchor()
     local now = GetTime()
     for id, w in pairs(widgets) do
         local entry, aura = db[id], active[id]
         w.timer:Hide()
+        if not previewStarted and w.previewSwipe then w.previewSwipe:Hide() end
         if w.cooldownLayer then w.cooldownLayer:Hide() end
         local visibility = combatVisibility(entry)
         local inCombat = UnitAffectingCombat("player")
@@ -1178,6 +1225,8 @@ local function draw()
             w.label:SetText("")
             w:SetAlpha(math.max(.3,entry.alpha))
             w:Show()
+        elseif previewStarted then
+            drawPreview(w,id,entry,now)
         elseif ((visibility == "Combat only" and not inCombat)
             or (visibility == "Out of combat" and inCombat)) then
             w:Hide()
@@ -1452,6 +1501,7 @@ SlashCmdList.PRIESTINDICATORS = function(input)
         end
         return
     elseif cmd == "edit" or cmd == "lock" then
+        if previewStarted and previewExit then previewExit:Hide() end
         if cmd == "lock" and activeDrag then activeDrag.finishDrag() end
         editing = cmd == "edit"
         if editing and openLayoutControls then openLayoutControls()
@@ -1700,6 +1750,18 @@ local function registerOptions()
     caption("Spell library",16,-44)
     caption("Tracked spells",272,-44)
     local category
+    previewExit=CreateFrame("Button","SpellCueFinishPreview",UIParent,"UIPanelButtonTemplate")
+    previewExit:SetFrameStrata("FULLSCREEN_DIALOG")
+    previewExit:SetSize(170,30)
+    previewExit:SetPoint("TOP",UIParent,"TOP",0,-64)
+    previewExit:SetText("End preview (Esc)")
+    previewExit:Hide()
+    table.insert(UISpecialFrames,"SpellCueFinishPreview")
+    previewExit:SetScript("OnClick",function(self) self:Hide() end)
+    previewExit:SetScript("OnHide",function()
+        previewStarted=nil
+        draw()
+    end)
     local done=CreateFrame("Button","PriestIndicatorsFinishLayout",UIParent,"UIPanelButtonTemplate")
     done:SetFrameStrata("FULLSCREEN_DIALOG")
     done:SetSize(155,30)
@@ -2443,6 +2505,7 @@ local function registerOptions()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     minimap:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
     local function openOptions()
+        if previewStarted then previewExit:Hide() end
         if category and Settings and Settings.OpenToCategory then Settings.OpenToCategory(category:GetID())
         elseif InterfaceOptionsFrame_OpenToCategory then InterfaceOptionsFrame_OpenToCategory(canvas) end
     end
@@ -2474,6 +2537,14 @@ local function registerOptions()
             MenuUtil.CreateContextMenu(self,function(_,root)
                 root:CreateButton("Open options",openOptions)
                 root:CreateButton("Edit layout",startLayout)
+                root:CreateButton(previewStarted and "End preview" or "Preview layout",function()
+                    if previewStarted then previewExit:Hide(); return end
+                    if editing then SlashCmdList.PRIESTINDICATORS("lock") end
+                    if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end
+                    previewStarted=GetTime()
+                    previewExit:Show()
+                    draw()
+                end):SetEnabled(not nativeEditing)
             end)
         else
             openOptions()
