@@ -1206,6 +1206,16 @@ local function drawPreview(w,id,entry,now)
     w:Show()
 end
 
+local function targetUnavailable(entry)
+    if unitFor(entry)~="target" or entry.mode=="cd" or entry.mode=="weapon" then return false end
+    if not UnitExists("target") then return true end
+    if entry.mode=="dot" then
+        if UnitCanAttack and readable(UnitCanAttack("player","target"))==false then return true end
+        if UnitIsDeadOrGhost and readable(UnitIsDeadOrGhost("target"))==true then return true end
+    end
+    return false
+end
+
 local function draw()
     setAnchor()
     local now = GetTime()
@@ -1227,7 +1237,8 @@ local function draw()
             w:Show()
         elseif previewStarted then
             drawPreview(w,id,entry,now)
-        elseif ((visibility == "Combat only" and not inCombat)
+        elseif targetUnavailable(entry)
+            or ((visibility == "Combat only" and not inCombat)
             or (visibility == "Out of combat" and inCombat)) then
             w:Hide()
         elseif w.reminder and not editing then
@@ -2581,12 +2592,12 @@ local function registerOptions()
     minimap:SetFrameStrata("MEDIUM")
     minimap:SetFrameLevel(Minimap:GetFrameLevel()+8)
     local icon = minimap:CreateTexture(nil,"ARTWORK")
-    icon:SetSize(18,18)
+    icon:SetSize(22,22)
     icon:SetPoint("CENTER")
     local spellbookAtlas = "UI-HUD-MicroMenu-SpellbookAbilities-Up"
     if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(spellbookAtlas) then
         icon:SetAtlas(spellbookAtlas)
-        icon:SetSize(16,20)
+        icon:SetSize(24,30)
     else
         icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
     end

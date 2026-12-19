@@ -325,6 +325,55 @@ test("target changes clear old debuffs",function()
     auraData.target={["HARMFUL|PLAYER"]={}}; event(first,"PLAYER_TARGET_CHANGED"); assert(not active[589])
     target=false; refresh(); assert(not active[589]); target=true
 end)
+test("target debuff reminders require a living hostile target in every display mode",function()
+    local draw=up(event,"draw")
+    local e,w=PriestIndicatorsDB[589],widgets[589]
+    local previousMode,previousReminder=e.whenShown,w.reminder
+    local canAttack,dead=UnitCanAttack,UnitIsDeadOrGhost
+    local hostile,corpse=true,false
+    UnitCanAttack=function() return hostile end
+    UnitIsDeadOrGhost=function(unit) return unit=="target" and corpse end
+    for _,mode in ipairs({"Both","Missing","Applied"}) do
+        e.whenShown=mode
+        w.reminder=CreateFrame()
+        target=true
+        refresh(); draw()
+        assert(w.shown)
+        target=false
+        refresh(); draw()
+        assert(not w.shown)
+        target=true; hostile=false
+        refresh(); draw()
+        assert(not w.shown)
+        hostile=true; corpse=true
+        refresh(); draw()
+        assert(not w.shown)
+        corpse=false
+        refresh(); draw()
+        assert(w.shown)
+    end
+    w.reminder=nil
+    e.whenShown="Both"
+    local selfEntry=PriestIndicatorsDB[1243]
+    local selfMode=selfEntry.whenShown
+    selfEntry.whenShown="Both"
+    refresh(); draw()
+    assert(w.shown and w.icon.gray)
+    target=false
+    refresh(); draw()
+    assert(not w.shown)
+    assert(widgets[1243].shown)
+    selfEntry.whenShown=selfMode
+    w.reminder=CreateFrame()
+    combat=true
+    refresh(); draw()
+    assert(not w.shown)
+    combat=false
+    target=true
+    e.whenShown,w.reminder=previousMode,previousReminder
+    UnitCanAttack,UnitIsDeadOrGhost=canAttack,dead
+    refresh(); draw()
+end)
 test("generic self-debuff stacks update and expiry hides applied indicators",function()
     auraData.player.HARMFUL={{name="Spell 900001",spellId=900001,applications=1,expirationTime=115,duration=15}}
     refresh(); up(event,"draw")()
