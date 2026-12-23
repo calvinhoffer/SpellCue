@@ -103,7 +103,7 @@ for _,name in ipairs({"ClassSpells","SharedMigration","QuickSetup","Indicators"}
     end
 end
 local event=first.OnEvent
-up(event,"registerOptions",noop)
+local registerOptions=up(event,"registerOptions",noop)
 PriestIndicatorsShared={initialized=true,templates={all={}}}
 PriestIndicatorsLayoutVersion=10
 local function entry(mode,unit,show)
@@ -235,6 +235,49 @@ test("shared trackers respect class ownership and preserve character choices",fu
     tracked,disabled={},{[1459]={scope="character"}}
     import(shared,tracked,disabled,"MAGE")
     assert(tracked[12536] and tracked[12536]~=shared[12536] and not tracked[1459])
+end)
+test("tracked grid reserves the next slot for adding a spell and clamps page navigation",function()
+    local pageInfo=up(registerOptions,"trackedGridPage")
+    local position=up(registerOptions,"trackedGridPosition")
+    local columns=up(registerOptions,"trackedGridColumns")
+    assert(columns(322)==7 and columns(480)==10 and columns(650)==14)
+    local wideX,wideY=position(10,columns(480))
+    assert(wideX==8 and wideY==-52)
+    local widePage,widePages,wideCount=pageInfo(14,2,2*columns(480)-1)
+    assert(widePage==1 and widePages==1 and wideCount==14)
+    local page,pages,count=pageInfo(7,1,13)
+    assert(page==1 and pages==1 and count==7)
+    local x,y=position(count)
+    assert(x==8 and y==-52) -- First slot on the second row.
+    page,pages,count=pageInfo(13,1,13)
+    assert(page==1 and pages==1 and count==13)
+    x,y=position(count)
+    assert(x==272 and y==-52) -- The reserved final slot.
+    page,pages,count=pageInfo(14,2,13)
+    assert(page==2 and pages==2 and count==1)
+    page,pages,count=pageInfo(0,2,13)
+    assert(page==1 and pages==1 and count==0)
+end)
+test("racial and otherwise unknown learned spells are shared only with eligible characters",function()
+    local import=up(event,"importSharedTrackers")
+    local defaultScope=up(registerOptions,"defaultScope")
+    local oldKnown=IsPlayerSpell
+    IsPlayerSpell=function(id) return id==900100 end
+    assert(defaultScope(20549)=="character")
+    assert(defaultScope(1259718)=="character")
+    assert(defaultScope(900100)=="character")
+    assert(defaultScope(1248406)=="all")
+    local shared={[20549]={scope="all",size=46},[1259718]={scope="all"},
+        [900100]={scope="all",requiresKnownSpell=true},[1248406]={scope="all"}}
+    local tracked,disabled={[20549]={scope="all",size=55}},{}
+    import(shared,tracked,disabled,"MAGE","Human")
+    assert(not tracked[20549] and disabled[20549].size==55)
+    assert(tracked[1259718] and tracked[900100] and tracked[1248406])
+    IsPlayerSpell=function() return false end
+    tracked,disabled={},{}
+    import(shared,tracked,disabled,"DRUID","Tauren")
+    assert(tracked[20549] and not tracked[1259718] and not tracked[900100] and tracked[1248406])
+    IsPlayerSpell=oldKnown
 end)
 test("first-time tracker defaults use effect families and observed aura data",function()
     local defaults=up(up(SlashCmdList.PRIESTINDICATORS,"insert"),"trackingDefaults")

@@ -13,6 +13,31 @@ local classSpellIDs = {
     [12536]={MAGE=true}, [400573]={MAGE=true}, [400589]={MAGE=true},
     [-867901]={ROGUE=true}, [-867902]={ROGUE=true},
 }
+-- Racial spell IDs from Forever's racial skill lines (build 71139).
+-- https://thewowdb.com/wow-forever/guides/racials/
+local raceSpellIDs = {}
+for race,ids in pairs({
+    Human={20597,20598,20600,1259718},
+    Dwarf={2481,20594,1259719,1259721},
+    NightElf={20580,20582,20585,21009,1259799},
+    Gnome={20589,20591,20593,1259802,1259803,1259812,1259813,1259817,1259821,1259823},
+    Orc={20572,20573,20575,20576,21563,1299026},
+    Scourge={5227,7744,20577,1260189,1260201},
+    Tauren={20549,20550,20552,1259918},
+    Troll={20554,20555,20557,1260270},
+    Skyborne={1259416,1259686,1259705,1259707,1259710},
+}) do
+    for _,id in ipairs(ids) do raceSpellIDs[id]=race end
+end
+local function knownSpell(id)
+    if not id or id<=0 then return false end
+    local api=C_SpellBook and C_SpellBook.IsSpellKnown or IsPlayerSpell or IsSpellKnown
+    if api then
+        local ok,value=pcall(api,id)
+        if ok and (not issecretvalue or not issecretvalue(value)) then return value==true end
+    end
+    return false
+end
 local blastCasts, wrathCasts, rankFamilyByID = {}, {}, {}
 for class, ids in pairs(addon.classSpells) do
     for _, id in ipairs(ids) do
@@ -41,10 +66,13 @@ local function copyEntry(entry)
     end
     return result
 end
-local function importSharedTrackers(templates, tracked, disabled, class)
+local function importSharedTrackers(templates, tracked, disabled, class, race)
     for id, template in pairs(templates) do
         local owners = classSpellIDs[id]
-        if not owners or owners[class] then
+        local racial = raceSpellIDs[id]
+        local eligible = (not owners or owners[class]) and (not racial or racial==race or (racial=="Skyborne" and knownSpell(id)))
+            and (not template.requiresKnownSpell or knownSpell(id))
+        if eligible then
             if not tracked[id] and not disabled[id] then tracked[id] = copyEntry(template) end
         elseif tracked[id] and tracked[id].scope == "all" then
             -- Older versions already copied this template onto unrelated classes.
@@ -57,12 +85,15 @@ local function importSharedTrackers(templates, tracked, disabled, class)
 end
 local function defaultScope(id, entry)
     if entry and entry.scope then return entry.scope end
-    return id > 0 and not classSpellIDs[id] and "all" or "character"
+    return id > 0 and not classSpellIDs[id] and not raceSpellIDs[id] and not knownSpell(id) and "all" or "character"
 end
 local function saveTemplate(id, entry)
     local templates = PriestIndicatorsShared.templates
     if entry.scope == "all" then
         templates.all[id] = copyEntry(entry)
+        if not classSpellIDs[id] and not raceSpellIDs[id] and knownSpell(id) then
+            templates.all[id].requiresKnownSpell=true
+        end
         -- Row membership belongs to this character's layout.
         templates.all[id].row, templates.all[id].rowGap = nil, nil
     end
@@ -1583,6 +1614,21 @@ local function seedLibrary(add)
     for id in pairs(PriestIndicatorsDisabled) do add(id,nil,0) end
 end
 
+local function trackedGridPage(total,page,capacity)
+    local pages=math.max(1,math.ceil(total/capacity))
+    page=math.max(1,math.min(page,pages))
+    return page,pages,math.min(capacity,total-(page-1)*capacity)
+end
+
+local function trackedGridPosition(index,columns)
+    columns=columns or 7
+    return 8+(index%columns)*44,-8-math.floor(index/columns)*44
+end
+
+local function trackedGridColumns(width)
+    return math.max(1,math.min(14,math.floor((width-10)/44)))
+end
+
 local function registerOptions()
     local canvas = CreateFrame("Frame")
     canvas.name = "SpellCue"
@@ -1590,17 +1636,23 @@ local function registerOptions()
     scroll:SetPoint("TOPLEFT")
     scroll:SetPoint("BOTTOMRIGHT",-26,4)
     local panel = CreateFrame("Frame",nil,scroll)
-    panel:SetSize(510,850)
+    panel:SetSize(510,588)
     scroll:SetScrollChild(panel)
     scroll:HookScript("OnSizeChanged",function(_,width) panel:SetWidth(math.max(1,width)) end)
-    local function caption(text,x,y)
-        local f = panel:CreateFontString(nil,"OVERLAY","GameFontNormal")
+    local leftColumn=CreateFrame("Frame",nil,panel)
+    leftColumn:SetPoint("TOPLEFT",panel,"TOPLEFT",16,0)
+    leftColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOM",-12,0)
+    local rightColumn=CreateFrame("Frame",nil,panel)
+    rightColumn:SetPoint("TOPLEFT",panel,"TOP",12,0)
+    rightColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOMRIGHT",-16,0)
+    local function caption(text,x,y,parent)
+        local f = (parent or panel):CreateFontString(nil,"OVERLAY","GameFontNormal")
         f:SetPoint("TOPLEFT",x,y)
         f:SetText(text)
         return f
     end
-    local function button(text,x,y,width,click)
-        local b = CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
+    local function button(text,x,y,width,click,parent)
+        local b = CreateFrame("Button",nil,parent or panel,"UIPanelButtonTemplate")
         b:SetPoint("TOPLEFT",x,y)
         b:SetSize(width,25)
         b:SetText(text)
@@ -1608,19 +1660,24 @@ local function registerOptions()
         return b
     end
     local applyLive
-    local function choice(label,x,y,width,values)
-        local heading=caption(label,x,y)
+    local function choice(label,column,y,values)
+        local heading=caption(label,0,y,column)
         local control = CreateFrame("Frame",nil,panel,"SettingsDropdownWithButtonsTemplate")
         function control:ShowChoice(visible)
             heading:SetShown(visible)
             self:SetShown(visible)
         end
-        control:SetPoint("TOPLEFT",panel,"TOPLEFT",x,y-18)
-        control:SetSize(width,24)
+        control:SetPoint("TOPLEFT",column,"TOPLEFT",0,y-18)
+        control:SetPoint("TOPRIGHT",column,"TOPRIGHT",0,y-18)
+        control:SetHeight(24)
+        function control:SetRightInset(inset)
+            self:SetPoint("TOPRIGHT",column,"TOPRIGHT",-inset,y-18)
+        end
         local dropdown = control.Dropdown
         dropdown:ClearAllPoints()
-        dropdown:SetPoint("CENTER",control)
-        dropdown:SetSize(width-46,24)
+        dropdown:SetPoint("TOPLEFT",control,"TOPLEFT",23,0)
+        dropdown:SetPoint("TOPRIGHT",control,"TOPRIGHT",-23,0)
+        dropdown:SetHeight(24)
         local current = values[1]
         function control:SetChoice(value)
             current = value
@@ -1719,6 +1776,10 @@ local function registerOptions()
             syncing=false
             display(value)
         end
+        function control:ShowNumber(visible)
+            self:SetShown(visible)
+            input:SetShown(visible)
+        end
         control:RegisterCallback("OnValueChanged",function(_,value)
             if syncing then return end
             display(value)
@@ -1752,14 +1813,19 @@ local function registerOptions()
         display(minValue)
         return control
     end
-    local function slider(label,x,y,minValue,maxValue)
-        return numericSlider(panel,caption(label,x,y),minValue,maxValue,function()
+    local function slider(label,column,y,minValue,maxValue)
+        local control=numericSlider(panel,caption(label,0,y,column),minValue,maxValue,function()
             if applyLive then applyLive(false) end
         end)
+        local function resize(_,width)
+            control:SetWidth(math.max(80,(width-45)/.75))
+        end
+        column:HookScript("OnSizeChanged",resize)
+        resize(column,column:GetWidth())
+        return control
     end
-    caption("SpellCue",16,-14)
-    caption("Spell library",16,-44)
-    caption("Tracked spells",272,-44)
+    local trackedHeading=caption("Tracked spells",16,-62)
+    trackedHeading:SetFontObject(GameFontNormalLarge)
     local category
     previewExit=CreateFrame("Button","SpellCueFinishPreview",UIParent,"UIPanelButtonTemplate")
     previewExit:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -1830,6 +1896,15 @@ local function registerOptions()
     layoutSlider("Opacity %","alpha",0,100,-91)
     layoutSlider("Corner radius","radius",0,16,-138)
     layoutSlider("Number size","textSize",8,28,-185)
+    local editorGapTitle=editor:CreateFontString(nil,"OVERLAY","GameFontNormal")
+    editorGapTitle:SetPoint("TOPLEFT",20,-232)
+    editorGapTitle:SetText("Row gap")
+    local editorGap=numericSlider(editor,editorGapTitle,0,128,function(value)
+        if loadingEditor or not editorID or not db[editorID] or not db[editorID].row then return end
+        local row=rowOf(editorID)
+        arrangeRow(row,row[1],value)
+        draw()
+    end)
     local ungroup=CreateFrame("Button",nil,editor,"UIPanelButtonTemplate")
     ungroup:SetSize(154,25)
     ungroup:SetPoint("BOTTOM",0,18)
@@ -1882,7 +1957,7 @@ local function registerOptions()
         editorID=id
         local entry=db[id]
         ungroup:SetShown(entry.row~=nil)
-        editor:SetHeight(entry.row and 286 or 260)
+        editor:SetHeight(entry.row and 330 or 260)
         placeEditor(entry)
         editorTitle:SetText(spell(id) or tostring(id))
         loadingEditor=true
@@ -1890,6 +1965,9 @@ local function registerOptions()
         controls.alpha:LoadNumber(math.floor(entry.alpha*100+.5))
         controls.radius:LoadNumber(entry.radius or 0)
         controls.textSize:LoadNumber(entry.textSize or 17)
+        editorGap:LoadNumber(entry.rowGap or 0)
+        editorGap:ShowNumber(entry.row~=nil)
+        editorGapTitle:SetShown(entry.row~=nil)
         loadingEditor=false
         editor:Show()
     end
@@ -1923,7 +2001,7 @@ local function registerOptions()
         end,frame)
     end
 
-    local selected, entries, page = nil, {}, 1
+    local selected, entries, libraryRow = nil, {}, 0
     local updating = false
     local preview = CreateFrame("Frame",nil,panel)
     preview:SetSize(32,32)
@@ -1932,12 +2010,13 @@ local function registerOptions()
     preview.icon:SetTexCoord(.07,.93,.07,.93)
     preview.text=preview:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
     preview.text:SetPoint("CENTER")
-    local title=caption("",16,-205)
+    local title=caption("Preview",350,-62)
+    title:SetFontObject(GameFontNormalLarge)
+    title:SetJustifyH("LEFT")
     local function updatePreview(id, entry)
         if not id then preview:Hide(); return end
         entry = entry or {size=32,alpha=1,radius=0,textSize=17}
         local previewSize = math.min(entry.size,80)
-        title:SetWidth(math.max(previewSize,title:GetUnboundedStringWidth()+2))
         preview:SetSize(previewSize,previewSize)
         preview:SetAlpha(entry.alpha)
         preview.icon:SetTexture(select(2,spell(id)) or 134400)
@@ -1948,20 +2027,44 @@ local function registerOptions()
         preview.text:SetText(numberMode(entry) == "None" and "" or (numberMode(entry) == "Stacks" or numberMode(entry) == "Stacks + swipe") and "3" or "12")
         preview:Show()
     end
-    local cells, pageSize = {}, 14
-    local counter=caption("",64,-167)
-    preview:SetPoint("TOP",title,"BOTTOM",0,-6)
-    local kind=choice("Track",16,-375,188,{"Buff","Debuff","Cooldown","Buff + cooldown"})
-    local unit=choice("Watch on",248,-375,188,{"Self","Target"})
-    local cdStyle=choice("Cooldown color",248,-375,188,{"Original","Grayscale","Custom"})
+    local cells, libraryColumns, libraryRows, trackedPageSize = {}, 10, 8, 13
+    local trackedColumns=7
+    local pageSize=libraryColumns*libraryRows
+    local libraryPopup=CreateFrame("Frame","SpellCueLibraryPopup",canvas,"BackdropTemplate")
+    libraryPopup:SetSize(560,526)
+    libraryPopup:SetFrameStrata("FULLSCREEN_DIALOG")
+    libraryPopup:SetClampedToScreen(true)
+    libraryPopup:EnableMouse(true)
+    libraryPopup:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+        edgeFile="Interface\\DialogFrame\\UI-DialogBox-Gold-Border",edgeSize=24,
+        insets={left=6,right=6,top=6,bottom=6}})
+    libraryPopup:SetBackdropColor(1,1,1,1)
+    libraryPopup:Hide()
+    table.insert(UISpecialFrames,"SpellCueLibraryPopup")
+    caption("Spell library",16,-14,libraryPopup)
+    local libraryInset=CreateFrame("Frame",nil,libraryPopup,"InsetFrameTemplate")
+    libraryInset:SetPoint("TOPLEFT",8,-64)
+    libraryInset:SetPoint("BOTTOMRIGHT",-8,40)
+    local libraryScroll=CreateFrame("EventFrame",nil,libraryInset,"MinimalScrollBar")
+    libraryScroll:SetPoint("TOPRIGHT",-12,-10)
+    libraryScroll:SetPoint("BOTTOMRIGHT",-12,10)
+    local closeLibrary=CreateFrame("Button",nil,libraryPopup,"UIPanelButtonTemplate")
+    closeLibrary:SetPoint("BOTTOMRIGHT",-12,9)
+    closeLibrary:SetSize(100,25)
+    closeLibrary:SetText("Close")
+    closeLibrary:SetScript("OnClick",function() libraryPopup:Hide() end)
+    preview:SetPoint("TOPLEFT",title,"BOTTOMLEFT",0,-6)
+    local kind=choice("Track",leftColumn,-294,{"Buff","Debuff","Cooldown","Buff + cooldown"})
+    local unit=choice("Watch on",rightColumn,-294,{"Self","Target"})
+    local cdStyle=choice("Cooldown color",rightColumn,-294,{"Original","Grayscale","Custom"})
     local swatch=CreateFrame("Button",nil,panel,"BackdropTemplate")
     swatch:SetPoint("LEFT",cdStyle,"RIGHT",8,0)
     swatch:SetSize(22,22)
     swatch:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1})
     swatch:SetBackdropBorderColor(.85,.72,.45,1)
     swatch:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square","ADD")
-    local rule=choice("Show when",16,-428,188,{"Applied","Absent","Both"})
-    local numbers=choice("Show number",248,-428,188,{"Duration","Stacks","Stacks + swipe","None"})
+    local rule=choice("Show when",leftColumn,-347,{"Applied","Absent","Both"})
+    local numbers=choice("Show number",rightColumn,-347,{"Duration","Stacks","Stacks + swipe","None"})
     local states={}
     for i,option in ipairs({
         {"showBuff","Buff active","Show the icon and the time left on your buff while it is active."},
@@ -1971,7 +2074,7 @@ local function registerOptions()
     }) do
         local check=CreateFrame("CheckButton",nil,panel,"UICheckButtonTemplate")
         check:SetSize(24,24)
-        check:SetPoint("TOPLEFT",panel,"TOPLEFT",16+(i-1)%2*232,-427-math.floor((i-1)/2)*27)
+        check:SetPoint("TOPLEFT",i%2==1 and leftColumn or rightColumn,"TOPLEFT",0,-346-math.floor((i-1)/2)*27)
         local label=check:CreateFontString(nil,"OVERLAY","GameFontHighlight")
         label:SetPoint("LEFT",check,"RIGHT",2,0)
         label:SetText(option[2])
@@ -1998,7 +2101,9 @@ local function registerOptions()
         for _,check in pairs(states) do check:SetShown(combo) end
         unit:ShowChoice(not cd)
         cdStyle:ShowChoice(cd)
-        swatch:SetShown(cd and cdStyle:GetChoice()=="Custom")
+        local custom=cd and cdStyle:GetChoice()=="Custom"
+        cdStyle:SetRightInset(custom and 30 or 0)
+        swatch:SetShown(custom)
         local rgb=entry and entry.cdTint or defaultTint
         swatch:SetBackdropColor(rgb[1],rgb[2],rgb[3],1)
     end
@@ -2030,13 +2135,12 @@ local function registerOptions()
         })
     end)
     showColorControls(nil)
-    local size=slider("Size",16,-487,8,128)
-    local alpha=slider("Opacity %",248,-487,0,100)
-    local radius=slider("Radius",16,-539,0,16)
-    local font=slider("Text",248,-539,8,28)
-    local gap=numericSlider(panel,caption("Row gap",16,-591),0,128)
-    local appearance=choice("Style",248,-591,188,{"Action bar","Shaded"})
-    caption("Characters",16,-315)
+    local size=slider("Size",leftColumn,-406,8,128)
+    local alpha=slider("Opacity %",rightColumn,-406,0,100)
+    local radius=slider("Radius",leftColumn,-458,0,16)
+    local font=slider("Text",rightColumn,-458,8,28)
+    local appearance=choice("Style",leftColumn,-510,{"Action bar","Shaded"})
+    caption("Characters",16,-234)
     local scopeValue="This character"
     local scopeButtons={}
     local scope={}
@@ -2048,7 +2152,7 @@ local function registerOptions()
     for index,label in ipairs({"This character","All characters"}) do
         local radio=CreateFrame("CheckButton",nil,panel)
         radio:SetSize(22,22)
-        radio:SetPoint("TOPLEFT",16+(index-1)*180,-334)
+        radio:SetPoint("TOPLEFT",index==1 and leftColumn or rightColumn,"TOPLEFT",0,-253)
         radio:SetNormalTexture("Interface\\Buttons\\UI-RadioButton")
         radio:SetCheckedTexture("Interface\\Buttons\\UI-RadioButton")
         radio:GetNormalTexture():SetTexCoord(0,.25,0,1)
@@ -2062,14 +2166,12 @@ local function registerOptions()
         end)
         scopeButtons[label]=radio
     end
-    gap:LoadNumber(6)
-    local combatMode=choice("Combat visibility",16,-649,188,{"Always","Combat only","Out of combat"})
-    local status=caption("",248,-656)
+    local combatMode=choice("Combat visibility",rightColumn,-510,{"Always","Combat only","Out of combat"})
+    local status=caption("",16,-565)
     local function selectSpell(id)
         updating=true
         selected=id
         local e=db[id] or PriestIndicatorsDisabled[id]
-        title:SetText((id and spell(id)) or "Drop a spell into Tracked spells")
         local mode,watch,whenShown,number
         if e then
             mode,watch,whenShown,number=e.mode,unitFor(e),e.whenShown or "Both",numberMode(e)
@@ -2099,17 +2201,24 @@ local function registerOptions()
         for _,cell in ipairs(cells) do cell.marker:SetShown(id~=nil and cell.id==id) end
         updating=false
     end
-    local search = CreateFrame("EditBox",nil,panel,"InputBoxTemplate")
-    search:SetPoint("TOPLEFT",100,-39)
-    search:SetSize(143,23)
+    local search = CreateFrame("EditBox",nil,libraryPopup,"InputBoxTemplate")
+    search:SetPoint("TOPLEFT",18,-32)
+    search:SetSize(520,25)
     search:SetAutoFocus(false)
     search:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
-    local hint = caption("Search by name",106,-44)
+    local hint = caption("Search by name",24,-38,libraryPopup)
     local trackedPage, trackedIDs = 1, {}
-    local trackedCounter = caption("",321,-167)
+    local trackedCounter = caption("",150,-197)
     local drop = CreateFrame("Frame",nil,panel,"BackdropTemplate")
-    drop:SetPoint("TOPLEFT",268,-67)
-    drop:SetSize(230,90)
+    drop:SetPoint("TOPLEFT",16,-83)
+    drop:SetPoint("TOPRIGHT",panel,"TOP",85,-83)
+    drop:SetHeight(104)
+    title:ClearAllPoints()
+    title:SetPoint("TOPLEFT",drop,"TOPRIGHT",12,21)
+    title:SetPoint("TOPRIGHT",panel,"TOPRIGHT",-16,-62)
+    trackedCounter:ClearAllPoints()
+    trackedCounter:SetPoint("TOP",drop,"BOTTOM",0,-10)
+    libraryPopup:SetPoint("TOPLEFT",drop,"TOPRIGHT",10,0)
     drop:SetBackdrop({
         bgFile="Interface\\QuestFrame\\UI-QuestLog-BookPanel",
         edgeFile="Interface\\Tooltips\\UI-Tooltip-Border",
@@ -2119,13 +2228,33 @@ local function registerOptions()
     drop:SetBackdropColor(.48,.39,.27,.9)
     drop:SetBackdropBorderColor(.65,.52,.34,1)
     local empty = drop:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
-    empty:SetPoint("CENTER")
+    empty:SetPoint("CENTER",drop,"CENTER",-10,5)
     empty:SetWidth(190)
     empty:SetJustifyH("CENTER")
-    empty:SetText("Click or drag spells here to track them")
+    empty:SetText("Press + to add spells")
+    local addButton=CreateFrame("Button",nil,drop)
+    addButton:SetSize(38,38)
+    -- Prefer the same modern red-button atlas family as the settings close
+    -- button (RedButton-Exit), with Blizzard's own plus glyph.
+    local atlasInfo=C_Texture and C_Texture.GetAtlasInfo
+    local redPlus=atlasInfo and (atlasInfo("128-RedButton-Plus") and "128-RedButton-Plus"
+        or atlasInfo("RedButton-Plus") and "RedButton-Plus")
+    if redPlus then
+        addButton:SetNormalAtlas(redPlus)
+        addButton:SetPushedAtlas(atlasInfo(redPlus.."-pressed") and redPlus.."-pressed" or redPlus)
+        local highlight=atlasInfo("128-RedButton-Highlight") and "128-RedButton-Highlight" or "RedButton-Highlight"
+        if atlasInfo(highlight) then addButton:SetHighlightAtlas(highlight,"ADD") end
+    else
+        addButton:SetNormalTexture("Interface\\Buttons\\UI-PlusButton-Up")
+        addButton:SetPushedTexture("Interface\\Buttons\\UI-PlusButton-Down")
+        addButton:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight","ADD")
+    end
+    addButton:SetScript("OnClick",function()
+        libraryPopup:SetShown(not libraryPopup:IsShown())
+    end)
     local library, seen, query = {}, {}, ""
     local scanID, limit = 1, 1500000
-    local progress = caption("",16,-145)
+    local progress = caption("",16,-496,libraryPopup)
     local familyOf, rankOf, best, trackedFamily = {}, {}, {}, {}
     local bestName, trackedName = {}, {}
     local function nameKey(name)
@@ -2217,33 +2346,59 @@ local function registerOptions()
             if matches(item) then entries[#entries+1]=item end
         end
     end
-    local previousPage,nextPage,previousTracked,nextTracked
-    local function render()
-        local pages=math.max(1,math.ceil(#entries/pageSize))
-        page=math.max(1,math.min(page,pages))
-        counter:SetText(page.." / "..pages)
+    local previousTracked,nextTracked
+    local updatingLibraryScroll=false
+    local function render(fromScroll)
+        local totalRows=math.ceil(#entries/libraryColumns)
+        local maxRow=math.max(0,totalRows-libraryRows)
+        libraryRow=math.max(0,math.min(libraryRow,maxRow))
+        if not fromScroll then
+            updatingLibraryScroll=true
+            libraryScroll:SetVisibleExtentPercentage(totalRows>0 and math.min(1,libraryRows/totalRows) or 1)
+            libraryScroll:SetPanExtentPercentage(maxRow>0 and 1/maxRow or 0)
+            libraryScroll:SetScrollAllowed(maxRow>0)
+            libraryScroll:SetScrollPercentage(maxRow>0 and libraryRow/maxRow or 0,true)
+            updatingLibraryScroll=false
+        end
         wipe(trackedIDs)
         for id in pairs(db) do trackedIDs[#trackedIDs+1]=id end
         table.sort(trackedIDs)
-        local trackedPages=math.max(1,math.ceil(#trackedIDs/pageSize))
-        trackedPage=math.max(1,math.min(trackedPage,trackedPages))
+        local columns=trackedGridColumns(drop:GetWidth())
+        local columnsChanged=columns~=trackedColumns
+        if columnsChanged then
+            trackedColumns=columns
+            trackedPageSize=2*columns-1
+            for index,id in ipairs(trackedIDs) do
+                if id==selected then trackedPage=math.ceil(index/trackedPageSize); break end
+            end
+        end
+        local trackedPages,visibleCount
+        trackedPage,trackedPages,visibleCount=trackedGridPage(#trackedIDs,trackedPage,trackedPageSize)
         trackedCounter:SetText(trackedPage.." / "..trackedPages)
-        previousPage:SetEnabled(page>1)
-        nextPage:SetEnabled(page<pages)
+        trackedCounter:SetShown(trackedPages>1)
+        previousTracked:SetShown(trackedPages>1)
+        nextTracked:SetShown(trackedPages>1)
         previousTracked:SetEnabled(trackedPage>1)
         nextTracked:SetEnabled(trackedPage<trackedPages)
         empty:SetShown(#trackedIDs==0)
+        local addX,addY=trackedGridPosition(visibleCount,trackedColumns)
+        addButton:ClearAllPoints()
+        addButton:SetPoint("CENTER",drop,"TOPLEFT",addX+19,addY-19)
         for i,cell in ipairs(cells) do
-            local item=entries[(page-1)*pageSize+i]
+            local item=entries[libraryRow*libraryColumns+i]
             local id
             if i<=pageSize then id=item and item.id
-            else id=trackedIDs[(trackedPage-1)*pageSize+i-pageSize] end
+            elseif i-pageSize<=trackedPageSize then id=trackedIDs[(trackedPage-1)*trackedPageSize+i-pageSize] end
+            if i>pageSize and columnsChanged then
+                cell:ClearAllPoints()
+                cell:SetPoint("TOPLEFT",trackedGridPosition(i-pageSize-1,trackedColumns))
+            end
             cell.id=id
             if id then
                 cell.icon:SetTexture(select(2,spell(id)) or 134400)
-                cell.icon:SetDesaturated(i<=pageSize)
+                cell.icon:SetDesaturated(false)
                 if i>pageSize then
-                    fitIcon(cell.icon,cell,db[id],28)
+                    fitIcon(cell.icon,cell,db[id],38)
                     frameArt(cell,db[id])
                 end
                 cell.marker:SetShown(id==selected)
@@ -2252,13 +2407,24 @@ local function registerOptions()
         end
         progress:SetText(scanID<=limit and ("Indexing spells  "..math.floor(100*(scanID-1)/limit).."%") or (#entries.." results"))
     end
+    libraryScroll:RegisterCallback(libraryScroll.Event.OnScroll,function(_,percentage)
+        if updatingLibraryScroll then return end
+        local maxRow=math.max(0,math.ceil(#entries/libraryColumns)-libraryRows)
+        libraryRow=math.floor(percentage*maxRow+.5)
+        render(true)
+    end,libraryPopup)
+    libraryPopup:EnableMouseWheel(true)
+    libraryPopup:SetScript("OnMouseWheel",function(_,delta)
+        libraryScroll:ScrollStepInDirection(-delta)
+    end)
+    libraryPopup:SetScript("OnShow",function() render() end)
     search:SetScript("OnTextChanged",function(self)
         query=self:GetText():lower()
         local exactID=tonumber(query:match("^%d+$"))
         if exactID and exactID>0 and exactID<=2147483647 then add(exactID) end
         hint:SetShown(query=="")
         filterLibrary()
-        page=1
+        libraryRow=0
         render()
     end)
     local ghost=CreateFrame("Frame",nil,UIParent)
@@ -2280,7 +2446,12 @@ local function registerOptions()
         ghost:Hide()
         drop:SetBackdropColor(.48,.39,.27,.9)
     end
-    panel:SetScript("OnHide",cancelDrag)
+    libraryPopup:SetScript("OnHide",function()
+        search:ClearFocus()
+        cancelDrag()
+        GameTooltip:Hide()
+    end)
+    panel:SetScript("OnHide",function() libraryPopup:Hide(); cancelDrag() end)
     local function trackSpell(id)
         if not id then return end
         search:ClearFocus()
@@ -2300,16 +2471,22 @@ local function registerOptions()
             if not db[id] then applyLive(true) end
         end
         for index,value in ipairs(trackedIDs) do
-            if value==id then trackedPage=math.ceil(index/pageSize); break end
+            if value==id then trackedPage=math.ceil(index/trackedPageSize); break end
         end
         render()
     end
-    for i=1,pageSize*2 do
+    for i=1,pageSize+27 do
         local tracked=i>pageSize
-        local pos=(i-1)%pageSize
-        local cell=CreateFrame("Button",nil,tracked and drop or panel)
-        cell:SetSize(28,28)
-        cell:SetPoint("TOPLEFT", (tracked and 5 or 16)+(pos%7)*32,(tracked and -6 or -73)-math.floor(pos/7)*32)
+        local pos=tracked and i-pageSize-1 or i-1
+        local cell=CreateFrame("Button",nil,tracked and drop or libraryInset)
+        cell:Hide()
+        if tracked then
+            cell:SetSize(38,38)
+            cell:SetPoint("TOPLEFT",trackedGridPosition(pos,trackedColumns))
+        else
+            cell:SetSize(44,44)
+            cell:SetPoint("TOPLEFT",12+(pos%libraryColumns)*50,-12-math.floor(pos/libraryColumns)*50)
+        end
         cell.icon=cell:CreateTexture(nil,"ARTWORK")
         cell.icon:SetAllPoints()
         cell.icon:SetTexCoord(.07,.93,.07,.93)
@@ -2342,6 +2519,16 @@ local function registerOptions()
             end)
             cell:SetScript("OnClick",function(self) selectSpell(self.id) end)
         else
+            -- The icon picker uses the silver quickslot art rather than the
+            -- gold action-bar frame used by an aura in the tracked grid.
+            cell.icon:ClearAllPoints()
+            cell.icon:SetPoint("TOPLEFT",4,-4)
+            cell.icon:SetPoint("BOTTOMRIGHT",-4,4)
+            local border=cell:CreateTexture(nil,"OVERLAY")
+            border:SetAllPoints()
+            border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+            border:SetTexCoord(.2,.8,.2,.8)
+            cell:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square","ADD")
             cell:RegisterForDrag("LeftButton")
             cell:SetScript("OnMouseDown",function(self) self.didDrag=false end)
             cell:SetScript("OnClick",function(self)
@@ -2380,10 +2567,10 @@ local function registerOptions()
         cell:SetScript("OnLeave",function() GameTooltip:Hide() end)
         cells[i]=cell
     end
-    previousPage=button("<",16,-161,34,function() page=page-1;render() end)
-    nextPage=button(">",174,-161,34,function() page=page+1;render() end)
-    previousTracked=button("<",272,-161,34,function() trackedPage=trackedPage-1;render() end)
-    nextTracked=button(">",397,-161,34,function() trackedPage=trackedPage+1;render() end)
+    previousTracked=button("<",16,-191,34,function() trackedPage=trackedPage-1;render() end)
+    nextTracked=button(">",304,-191,34,function() trackedPage=trackedPage+1;render() end)
+    nextTracked:ClearAllPoints()
+    nextTracked:SetPoint("TOPRIGHT",drop,"BOTTOMRIGHT",0,-4)
     applyLive=function(create)
         if updating or not selected or (not create and not db[selected]) then return end
         if not selected then return end
@@ -2429,33 +2616,9 @@ local function registerOptions()
         if create then filterLibrary(); render(); selectSpell(selected) end
         status:SetText(InCombatLockdown() and "Some changes apply after combat." or "")
     end
-    button("Space selected row",248,-709,154,function()
-        local n=gap.Slider:GetValue()
-        if not db[selected] or not n or n<0 or n>128 then status:SetText("Select a tracked spell and enter a gap from 0 to 128.");return end
-        if db[selected].row then
-            local row=rowOf(selected)
-            arrangeRow(row,row[1],n)
-            status:SetText("Spaced "..#row.." grouped icons.")
-            return
-        end
-        local row={}
-        local origin=db[selected]
-        local top=origin.y+frameSize(origin)/2
-        for id,e in pairs(db) do
-            if not e.row and (math.abs(e.y-origin.y)<.01 or math.abs(e.y+frameSize(e)/2-top)<.01) then
-                row[#row+1]=id
-            end
-        end
-        table.sort(row,function(a,b) if db[a].x==db[b].x then return a<b end return db[a].x<db[b].x end)
-        for i=2,#row do
-            local prev,curr=db[row[i-1]],db[row[i]]
-            curr.x=prev.x+(frameSize(prev)+frameSize(curr))/2+n
-            curr.y=db[row[1]].y+(frameSize(db[row[1]])-frameSize(curr))/2
-            layout(widgets[row[i]],curr)
-        end
-        status:SetText("Spaced "..#row.." icons.")
-    end)
-    button("Edit aura layout",330,-9,160,startLayout)
+    local editButton=button("Edit aura layout",0,-12,188,startLayout,rightColumn)
+    editButton:SetPoint("TOPRIGHT",rightColumn,"TOPRIGHT",0,-12)
+    editButton:SetHeight(32)
     local function addRecordedSpells(ids)
         local added=0
         for _,id in ipairs(ids) do
@@ -2528,7 +2691,7 @@ local function registerOptions()
             addRecordedSpells(ids)
         end
     end)
-    button("Quick Setup",175,-9,140,function()
+    local quickButton=button("Quick Setup",0,-12,188,function()
         if InCombatLockdown() then print("SpellCue: Start Quick Setup out of combat."); return end
         if nativeEditing then print("SpellCue: Finish editing your layout first."); return end
         if editing then SlashCmdList.PRIESTINDICATORS("lock") end
@@ -2541,7 +2704,9 @@ local function registerOptions()
         if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel)
         elseif InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then HideUIPanel(InterfaceOptionsFrame) end
         recordingPanel:Show()
-    end)
+    end,leftColumn)
+    quickButton:SetPoint("TOPRIGHT",leftColumn,"TOPRIGHT",0,-12)
+    quickButton:SetHeight(32)
     local function refreshBook()
         wipe(best)
         for _,item in ipairs(library) do
@@ -2551,14 +2716,16 @@ local function registerOptions()
         seedLibrary(add)
     end
     panel:SetScript("OnShow",function()
+        if scroll:GetWidth()>0 then panel:SetWidth(scroll:GetWidth()) end
         refreshBook()
         orderLibrary()
         filterLibrary()
         selectSpell(selected and db[selected] and selected or next(db))
         render()
     end)
+    drop:HookScript("OnSizeChanged",function() if panel:IsVisible() then render() end end)
     local sinceRender=0
-    panel:SetScript("OnUpdate",function(self,delta)
+    libraryPopup:SetScript("OnUpdate",function(self,delta)
         if dragging or InCombatLockdown() then return end
         local start=debugprofilestop()
         repeat
@@ -2701,7 +2868,7 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         local newCharacter = not db
         if not db then db = {}; PriestIndicatorsDB = db end
         PriestIndicatorsDisabled=PriestIndicatorsDisabled or {}
-        importSharedTrackers(templates.all, db, PriestIndicatorsDisabled, class)
+        importSharedTrackers(templates.all, db, PriestIndicatorsDisabled, class, UnitRace and select(2,UnitRace("player")))
 
         if newCharacter then
             for id, entry in pairs(db) do make(id, entry) end

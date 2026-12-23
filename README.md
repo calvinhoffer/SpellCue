@@ -40,7 +40,8 @@ For a ready indicator that also shows the active buff, check **Ready** and
 **Buff active** and clear **On cooldown**.
 
 1. Open **Options → AddOns → SpellCue**, or left-click the minimap button.
-2. Search the spell library and click an icon, or drag it to **Tracked spells**.
+2. Click **+** in **Tracked spells** to open the searchable spell library. Click an
+   icon or drag it into **Tracked spells**.
 3. Select the tracked icon. Choose buff, debuff or cooldown, the unit to watch,
    when it should appear, and what number to display.
 4. Adjust size, opacity, radius, text and style. Changes apply immediately.
@@ -51,8 +52,9 @@ For buffs and debuffs, **Show when** can display an applied effect, an absent
 effect, or both. **Combat visibility** can restrict the icon to combat or
 out of combat. Cooldowns can use their original colors, grayscale or a custom
 tint. **All characters** gives each eligible character an independent copy.
-SpellCue shares known class effects with their respective classes and shares
-general effects such as food buffs across classes.
+SpellCue shares known class and racial effects with eligible characters and
+general effects such as food buffs across classes. Learned spells default to
+**This character**.
 
 ## Arrange icons
 
@@ -65,6 +67,7 @@ move them. Dropping icons side by side groups them into a row. Click a grouped
 icon and choose **Ungroup row** to separate them. Click an icon to edit its
 size, opacity, corner radius and number size. You can drag the sliders or type
 values beside them. Press **Esc** or click **Finish layout** when done.
+Select a grouped icon in Edit aura layout to adjust the row gap immediately.
 
 SpellCue also enters its layout mode with Blizzard's Edit Mode. Icons can snap
 to visible interface elements when **Snap to Elements** is enabled. Moving a
