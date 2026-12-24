@@ -47,6 +47,7 @@ local methods={
     GetFrameLevel=function() return 1 end, GetFont=function() return "font" end,
     SetScript=function(self,key,fn) self[key]=fn end,
     Show=function(self) self.shown=true end, Hide=function(self) self.shown=false end,
+    IsShown=function(self) return self.shown end,
     SetText=function(self,text) self.text=text end,
     SetCooldown=function(self,start,duration) self.start,self.duration=start,duration end,
     SetAlpha=function(self,value) self.alpha=value end,
@@ -115,10 +116,12 @@ PriestIndicatorsDB={
     [400588]=entry("buff","player"), [-867901]=entry("weapon","player"), [-867902]=entry("weapon","player"),
     [2136]=entry("cd","player"), [120]=entry("cd","player"), [11958]=entry("cd","player"),
     [900001]=entry("dot","player"), [900002]=entry("dot","player"),
+    [429959]=entry("buff","player","Missing"),
 }
 PriestIndicatorsDB[400574].number="Stacks + swipe"
 PriestIndicatorsDB[900001].number="Stacks"
 PriestIndicatorsDB[900002].number="Stacks"
+PriestIndicatorsDB[429959].number="None"
 event(first,"PLAYER_LOGIN")
 local widgets=up(event,"widgets")
 local refresh=up(event,"refresh")
@@ -178,6 +181,34 @@ test("native buff and custom stack artwork share the snapped row bounds",functio
         assert(w.timer.fill==w.icon)
     end
     for _,id in ipairs({400588,400574}) do layout(widgets[id],PriestIndicatorsDB[id]) end
+end)
+test("off-screen aura recovery moves grouped trackers together",function()
+    local originalParent=UIParent
+    UIParent={GetWidth=function() return 2000 end,GetHeight=function() return 1200 end}
+    local a,b=PriestIndicatorsDB[1243],PriestIndicatorsDB[400588]
+    local ax,ay,ar,bx,by,br=a.x,a.y,a.row,b.x,b.y,b.row
+    a.x,a.y,a.row=468,-649.5,1243
+    b.x,b.y,b.row=510,-649.5,1243
+    event(first,"DISPLAY_SIZE_CHANGED")
+    assert(a.x==468 and a.y>-600 and b.y==a.y and b.x-a.x==42)
+    assert(widgets[1243].viewport.point[5]==a.y)
+    a.x,a.y,a.row,b.x,b.y,b.row=ax,ay,ar,bx,by,br
+    local layout=up(up(event,"make"),"layout")
+    layout(widgets[1243],a)
+    layout(widgets[400588],b)
+    UIParent=originalParent
+end)
+test("Well Rested recovers from its old position near the bottom action bars",function()
+    local parent=UIParent
+    UIParent={GetWidth=function() return 2133 end,GetHeight=function() return 1200 end}
+    local e=PriestIndicatorsDB[429959]
+    e.x,e.y=468,-573.12
+    event(first,"DISPLAY_SIZE_CHANGED")
+    assert(e.x==468 and e.y==-384 and widgets[429959].viewport.point[5]==e.y)
+    e.x,e.y=0,0
+    event(first,"DISPLAY_SIZE_CHANGED")
+    assert(e.y==0)
+    UIParent=parent
 end)
 test("native cooldown digits scale on resize and follow the number-size setting",function()
     local layout=up(up(event,"make"),"layout")
@@ -361,6 +392,45 @@ test("buff applied and missing",function()
     auraData.player={HELPFUL={{name="Power Word: Fortitude",spellId=1243,sourceUnit="player"}}}
     refresh(); assert(active[1243])
     auraData.player.HELPFUL={}; refresh(); assert(not active[1243])
+end)
+test("Well Rested shows a gray reminder only when missing",function()
+    local w=widgets[429959]
+    local e=PriestIndicatorsDB[429959]
+    local native=w.reminder
+    w.reminder=CreateFrame()
+    local draw=up(event,"draw")
+    auraData.player.HELPFUL={}
+    refresh(); draw()
+    assert(w.shown and w.icon.gray and w.label.text=="" and not w.reminder.shown)
+    auraData.player.HELPFUL={{spellId=429959,applications=3}}
+    refresh(); draw()
+    assert(not w.shown and not w.reminder.shown)
+    auraData.player.HELPFUL={}
+    refresh(); draw()
+    assert(w.shown and w.icon.gray)
+    e.whenShown="Both"
+    refresh(); draw()
+    assert(w.shown and w.icon.gray and not w.reminder.shown)
+    local lookup=C_UnitAuras.GetPlayerAuraBySpellID
+    local secrecy=C_Secrets.ShouldSpellAuraBeSecret
+    local exact={spellId=429959,applications=3}
+    C_Secrets.ShouldSpellAuraBeSecret=function(id) return id~=429959 end
+    C_UnitAuras.GetPlayerAuraBySpellID=function(id) if id==429959 then return exact end end
+    combat=true
+    refresh(); draw()
+    assert(w.shown and not w.icon.gray and not w.reminder.shown)
+    exact=nil
+    refresh(); draw()
+    assert(w.shown and w.icon.gray and not w.reminder.shown)
+    exact=secret
+    refresh(); draw()
+    assert(w.reminder.shown, "restricted aura state should use the native widget")
+    C_UnitAuras.GetPlayerAuraBySpellID=lookup
+    C_Secrets.ShouldSpellAuraBeSecret=secrecy
+    combat=false
+    e.whenShown="Missing"
+    w.reminder=native
+    refresh(); draw()
 end)
 test("target changes clear old debuffs",function()
     auraData.target={["HARMFUL|PLAYER"]={{name="Shadow Word: Pain",spellId=589,sourceUnit="player"}}}

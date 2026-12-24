@@ -22,10 +22,12 @@ saved-variable names remain in use to preserve existing settings.
 **Quick Setup (experimental)** lets you add several spells in one session.
 Open SpellCue settings, select **Quick Setup**, then press the abilities on
 your action bars using the mouse or your keybindings. A successful cast is
-unnecessary for an observed action button press. Select **Finish** or press
+unnecessary for an observed action button press. The recording window displays
+the spells as they are recorded. Select **Finish** or press
 **Esc** to add the recorded spells using the usual tracking defaults, or
-select **Cancel** to discard the recording. Existing trackers keep their
-settings. Macro and spellbook capture depend on what the client exposes.
+select **Cancel** to discard the recording. Already-tracked spells are marked
+with a green check and are skipped when you finish, preserving their settings.
+Macro and spellbook capture depend on what the client exposes.
 
 When you first track an effect, SpellCue suggests settings from its spell
 family or readable active aura data. Common upkeep buffs start as missing-buff
@@ -49,7 +51,8 @@ For a ready indicator that also shows the active buff, check **Ready** and
    the red cross. Selecting it from the library again restores its settings.
 
 For buffs and debuffs, **Show when** can display an applied effect, an absent
-effect, or both. **Combat visibility** can restrict the icon to combat or
+effect, or both. For cooldowns, choose **On cooldown**, **Ready**, or
+**Both**. **Combat visibility** can restrict the icon to combat or
 out of combat. Cooldowns can use their original colors, grayscale or a custom
 tint. **All characters** gives each eligible character an independent copy.
 SpellCue shares known class and racial effects with eligible characters and
@@ -66,7 +69,9 @@ Click **Edit aura layout** at the top of SpellCue's settings. Drag icons to
 move them. Dropping icons side by side groups them into a row. Click a grouped
 icon and choose **Ungroup row** to separate them. Click an icon to edit its
 size, opacity, corner radius and number size. You can drag the sliders or type
-values beside them. Press **Esc** or click **Finish layout** when done.
+values beside them. Click **Full settings** to open that tracker in SpellCue's
+settings. Hover an aura in layout mode and click the red cross to stop tracking it. Press **Esc** or click
+**Finish layout** when done.
 Select a grouped icon in Edit aura layout to adjust the row gap immediately.
 
 SpellCue also enters its layout mode with Blizzard's Edit Mode. Icons can snap

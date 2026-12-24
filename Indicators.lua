@@ -98,7 +98,7 @@ local function saveTemplate(id, entry)
         templates.all[id].row, templates.all[id].rowGap = nil, nil
     end
 end
-local selectLayoutAura, openLayoutControls, closeLayoutControls
+local selectLayoutAura, openLayoutControls, closeLayoutControls, removeTrackedSpell
 local activeDrag
 local ranks, unknown = {}, {}
 local function unitFor(entry)
@@ -180,6 +180,23 @@ local function frameArt(owner, entry)
     owner.actionBorder:SetShown(entry.style ~= "Shaded")
     owner.edgeShade:SetShown(entry.style == "Shaded")
 end
+
+local function selectionGlow(owner)
+    local glow=owner:CreateTexture(nil,"OVERLAY",nil,5)
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("spellbook-item-unassigned-glow") then
+        glow:SetAtlas("spellbook-item-unassigned-glow")
+        glow:SetPoint("TOPLEFT",-4,4)
+        glow:SetPoint("BOTTOMRIGHT",4,-4)
+    else
+        glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+        glow:SetVertexColor(1,.82,.22)
+        glow:SetPoint("TOPLEFT",-10,10)
+        glow:SetPoint("BOTTOMRIGHT",10,-10)
+    end
+    glow:SetBlendMode("ADD")
+    glow:Hide()
+    return glow
+end
 local function styleNumber(text, height)
     local font = text:GetFont()
     text:SetFont(font or STANDARD_TEXT_FONT, height, "OUTLINE")
@@ -251,6 +268,11 @@ local function layout(w, entry)
     w:SetAlpha(editing and 1 or entry.alpha)
     tintAura(w)
     w.editHighlight:SetShown(editing == true)
+    if w.removeCross then
+        local side=math.min(15,visible*.6)
+        w.removeCross:SetSize(side,side)
+        if not editing then w.removeCross:Hide() end
+    end
     w:EnableMouse(editing == true)
     w.viewport:SetFrameStrata(editing and "DIALOG" or "MEDIUM")
 end
@@ -266,6 +288,55 @@ local function rowOf(id)
     end
     table.sort(row,function(a,b) return db[a].x < db[b].x end)
     return row
+end
+
+local function recoverOffscreenRow(row)
+    if not UIParent then return end
+    local halfWidth,halfHeight=UIParent:GetWidth()/2,UIParent:GetHeight()/2
+    if halfWidth<=0 or halfHeight<=0 then return end
+    local left,right,bottom,top=math.huge,-math.huge,math.huge,-math.huge
+    local offscreen=false
+    for _,id in ipairs(row) do
+        local e=db[id]
+        local half=frameSize(e)/2
+        left,right=math.min(left,e.x-half),math.max(right,e.x+half)
+        bottom,top=math.min(bottom,e.y-half),math.max(top,e.y+half)
+        if math.abs(e.x)>halfWidth or math.abs(e.y)>halfHeight then offscreen=true end
+    end
+    if not offscreen then return end
+    local function shift(low,high,edge)
+        local minOffset,maxOffset=-edge+12-low,edge-12-high
+        if minOffset>maxOffset then return -(low+high)/2 end
+        return math.max(minOffset,math.min(0,maxOffset))
+    end
+    local dx,dy=shift(left,right,halfWidth),shift(bottom,top,halfHeight)
+    for _,id in ipairs(row) do
+        local e=db[id]
+        e.x,e.y=e.x+dx,e.y+dy
+        positionAura(widgets[id],e)
+    end
+end
+
+local function recoverOffscreenAuras()
+    local seen={}
+    for id,e in pairs(db) do
+        local key=e.row or id
+        if not seen[key] then
+            seen[key]=true
+            recoverOffscreenRow(rowOf(id))
+        end
+    end
+    local rested=db[429959]
+    if rested and not rested.row and UIParent then
+        local height=UIParent:GetHeight()
+        local previousRecoveryY=-height/2+12+frameSize(rested)/2
+        -- The previous off-screen recovery could put this reminder behind
+        -- the bottom action bars. Relocate its exact recovery position.
+        if height > 0 and math.abs(rested.y-previousRecoveryY)<.01 then
+            rested.y=-height*.32
+            positionAura(widgets[429959],rested)
+        end
+    end
 end
 
 local function arrangeRow(row, anchor, gap)
@@ -497,6 +568,7 @@ local function setUpDrag(w,id)
             for _,k in ipairs(tail) do row[#row+1]=k end
             arrangeRow(row,target,0)
         end
+        recoverOffscreenRow(rowOf(id))
         drag,downX,downY = nil,nil,nil
     end
     w.finishDrag=finishDrag
@@ -537,6 +609,17 @@ local function setAnchor()
         end
     end
 end
+local function createRemoveCross(parent,onClick)
+    local cross=CreateFrame("Button",nil,parent)
+    cross:SetSize(15,15)
+    cross:SetPoint("TOPRIGHT",2,2)
+    cross:SetNormalTexture("Interface\\AddOns\\SpellCue\\Remove")
+    cross:SetHighlightTexture("Interface\\AddOns\\SpellCue\\Remove","ADD")
+    cross:SetScript("OnClick",onClick)
+    cross:Hide()
+    return cross
+end
+
 local function make(id, entry)
     -- Clip the entire render tree (including native slots and cooldowns)
     -- to the visible rectangle used by row layout and HUD snapping.
@@ -578,7 +661,28 @@ local function make(id, entry)
     w.label:SetPoint("CENTER")
     setUpDrag(w,id)
     w:SetScript("OnEnter", function()
-        if editing and not IsMouseButtonDown("LeftButton") then
+        if editing and not activeDrag and not IsMouseButtonDown("LeftButton") then
+            if not w.removeCross then
+                local cross=createRemoveCross(w.editHighlight,function()
+                    if editing and not activeDrag and removeTrackedSpell then removeTrackedSpell(id) end
+                end)
+                cross:SetPoint("TOPRIGHT",0,0)
+                local atlasInfo=C_Texture and C_Texture.GetAtlasInfo
+                if atlasInfo and atlasInfo("RedButton-Exit") then
+                    cross:SetNormalAtlas("RedButton-Exit")
+                    cross:SetPushedAtlas(atlasInfo("RedButton-exit-pressed") and "RedButton-exit-pressed" or "RedButton-Exit")
+                    if atlasInfo("RedButton-Highlight") then cross:SetHighlightAtlas("RedButton-Highlight","ADD") end
+                end
+                cross:SetScript("OnUpdate",function(self)
+                    if not editing or activeDrag or not (w:IsMouseOver() or self:IsMouseOver()) then
+                        self:Hide()
+                    end
+                end)
+                w.removeCross=cross
+            end
+            local side=math.min(15,frameSize(db[id])*.6)
+            w.removeCross:SetSize(side,side)
+            w.removeCross:Show()
             GameTooltip:SetOwner(w, "ANCHOR_RIGHT")
             GameTooltip:SetText((spell(id) or "Spell") .. " (" .. id .. ")")
             GameTooltip:Show()
@@ -670,6 +774,10 @@ local function scan(unit, filter)
     return true
 end
 
+local function wellRestedTracker(id, entry)
+    return id == 429959 and entry.mode == "buff" and unitFor(entry) == "player"
+end
+
 local function refresh()
     wipe(active)
     wipe(unknown)
@@ -687,7 +795,23 @@ local function refresh()
     end
     for id, entry in pairs(db) do
         local unit = unitFor(entry)
-        if entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] and not UnitExists(unit) then
+        local exactResult = false
+        if wellRestedTracker(id, entry) and not active[id] and C_UnitAuras.GetPlayerAuraBySpellID then
+            local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
+            if ok and readable(aura) then
+                active[id] = aura
+                exactResult = true
+            elseif ok and not (issecretvalue and issecretvalue(aura)) and aura == nil
+                and (not restricted or (C_Secrets.ShouldSpellAuraBeSecret
+                    and readable(C_Secrets.ShouldSpellAuraBeSecret(id)) == false)) then
+                -- Well Rested is a single aura ID. A readable empty exact-ID
+                -- lookup is enough to confirm absence without resolving a rank.
+                exactResult = true
+            end
+        end
+        if exactResult then
+            unknown[id] = false
+        elseif entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] and not UnitExists(unit) then
             unknown[id] = true
         elseif entry.mode ~= "cd" and entry.mode ~= "weapon" and not active[id] then
             local name = widgets[id].spellName
@@ -1257,6 +1381,9 @@ local function draw()
         if w.cooldownLayer then w.cooldownLayer:Hide() end
         local visibility = combatVisibility(entry)
         local inCombat = UnitAffectingCombat("player")
+        -- Well Rested uses the readable state in every display mode.
+        local useDirect = (aura or not unknown[id]) and (wellRestedTracker(id, entry)
+            or (entry.mode == "buff" and unitFor(entry) == "player" and entry.whenShown == "Missing"))
         if editing then
             if w.reminder then w.reminder:Hide() end
             frameArt(w,entry)
@@ -1272,7 +1399,7 @@ local function draw()
             or ((visibility == "Combat only" and not inCombat)
             or (visibility == "Out of combat" and inCombat)) then
             w:Hide()
-        elseif w.reminder and not editing then
+        elseif w.reminder and not useDirect then
             if w.actionBorder then w.actionBorder:Hide() end
             if w.edgeShade then w.edgeShade:Hide() end
             w.reminder:Show()
@@ -1420,6 +1547,10 @@ SlashCmdList.PRIESTINDICATORS = function(input)
     if cmd == "diagnose" then
         local entry = id and db and db[id]
         if not entry then
+            if id and PriestIndicatorsDisabled and PriestIndicatorsDisabled[id] then
+                print("SpellCue diagnostic: ID", id, "is disabled on this character. Add it from the spell library to restore its settings.")
+                return
+            end
             print("SpellCue: use /pi list to find a tracked ID, then /pi diagnose <ID>.")
             return
         end
@@ -1428,6 +1559,9 @@ SlashCmdList.PRIESTINDICATORS = function(input)
         print("SpellCue diagnostic:", w.spellName or id, "ID", id)
         print("  Settings:", entry.mode, unitFor(entry), entry.whenShown or "Both",
             numberMode(entry), combatVisibility(entry))
+        print("  Layout:", math.floor(entry.x+.5), math.floor(entry.y+.5), "size:", entry.size,
+            "frame:", w:IsShown() and "shown" or "hidden",
+            "native:", w.reminder and w.reminder:IsShown() and "shown" or "hidden")
         local restricted = C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
         print("  Combat:", UnitAffectingCombat("player") and "yes" or "no",
             "aura restrictions:", readable(restricted) == nil and "unavailable"
@@ -1640,11 +1774,11 @@ local function registerOptions()
     scroll:SetScrollChild(panel)
     scroll:HookScript("OnSizeChanged",function(_,width) panel:SetWidth(math.max(1,width)) end)
     local leftColumn=CreateFrame("Frame",nil,panel)
-    leftColumn:SetPoint("TOPLEFT",panel,"TOPLEFT",16,0)
-    leftColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOM",-12,0)
+    leftColumn:SetPoint("TOPLEFT",panel,"TOPLEFT",20,0)
+    leftColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOM",-16,0)
     local rightColumn=CreateFrame("Frame",nil,panel)
-    rightColumn:SetPoint("TOPLEFT",panel,"TOP",12,0)
-    rightColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOMRIGHT",-16,0)
+    rightColumn:SetPoint("TOPLEFT",panel,"TOP",16,0)
+    rightColumn:SetPoint("BOTTOMRIGHT",panel,"BOTTOMRIGHT",-20,0)
     local function caption(text,x,y,parent)
         local f = (parent or panel):CreateFontString(nil,"OVERLAY","GameFontNormal")
         f:SetPoint("TOPLEFT",x,y)
@@ -1660,7 +1794,7 @@ local function registerOptions()
         return b
     end
     local applyLive
-    local function choice(label,column,y,values)
+    local function choice(label,column,y,values,displayLabel,tooltipText)
         local heading=caption(label,0,y,column)
         local control = CreateFrame("Frame",nil,panel,"SettingsDropdownWithButtonsTemplate")
         function control:ShowChoice(visible)
@@ -1686,13 +1820,17 @@ local function registerOptions()
         function control:GetChoice()
             return current
         end
+        function control:RefreshLabels()
+            dropdown:GenerateMenu()
+        end
         local function selectValue(value)
             current = value
             if applyLive then applyLive(false) end
         end
         dropdown:SetupMenu(function(_,root)
             for _,value in ipairs(values) do
-                root:CreateRadio(value,function(option) return current == option end,selectValue,value)
+                root:CreateRadio(displayLabel and displayLabel(value) or value,
+                    function(option) return current == option end,selectValue,value)
             end
         end)
         control:SetSteppersShown(true)
@@ -1725,7 +1863,7 @@ local function registerOptions()
         dropdown:HookScript("OnEnter",function(self)
             GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
             GameTooltip:SetText(label)
-            GameTooltip:AddLine(descriptions[label],1,.82,0,true)
+            GameTooltip:AddLine(tooltipText and tooltipText() or descriptions[label],1,.82,0,true)
             GameTooltip:Show()
         end)
         dropdown:HookScript("OnLeave",function() GameTooltip:Hide() end)
@@ -1824,7 +1962,7 @@ local function registerOptions()
         resize(column,column:GetWidth())
         return control
     end
-    local trackedHeading=caption("Tracked spells",16,-62)
+    local trackedHeading=caption("Tracked spells",0,-62,leftColumn)
     trackedHeading:SetFontObject(GameFontNormalLarge)
     local category
     previewExit=CreateFrame("Button","SpellCueFinishPreview",UIParent,"UIPanelButtonTemplate")
@@ -1860,6 +1998,7 @@ local function registerOptions()
         editHint:SetText(next(db) and "Drag to a HUD edge to snap   •   Drop side by side to group   •   Click to edit or ungroup" or "No tracked auras. Add a spell in SpellCue settings.")
         editHint:Show()
     end
+    local openSpellSettings
     local editor = CreateFrame("Frame",nil,UIParent,"BackdropTemplate")
     editor:SetSize(250,260)
     editor:SetClampedToScreen(true)
@@ -1905,9 +2044,27 @@ local function registerOptions()
         arrangeRow(row,row[1],value)
         draw()
     end)
+    local fullSettings=CreateFrame("Button",nil,editor,"UIPanelButtonTemplate")
+    fullSettings:SetSize(110,25)
+    fullSettings:SetPoint("BOTTOMRIGHT",-12,18)
+    fullSettings:SetText("Full settings")
+    local settingsArrow=fullSettings:CreateTexture(nil,"OVERLAY")
+    settingsArrow:SetSize(9,12)
+    settingsArrow:SetPoint("RIGHT",-8,0)
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("common-icon-forwardarrow") then
+        settingsArrow:SetAtlas("common-icon-forwardarrow")
+    else
+        settingsArrow:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up")
+    end
+    local settingsText=fullSettings:GetFontString()
+    settingsText:ClearAllPoints()
+    settingsText:SetPoint("CENTER",fullSettings,"CENTER",-5,0)
+    fullSettings:SetScript("OnClick",function()
+        if editorID and openSpellSettings then openSpellSettings(editorID) end
+    end)
     local ungroup=CreateFrame("Button",nil,editor,"UIPanelButtonTemplate")
-    ungroup:SetSize(154,25)
-    ungroup:SetPoint("BOTTOM",0,18)
+    ungroup:SetSize(110,25)
+    ungroup:SetPoint("BOTTOMLEFT",12,18)
     ungroup:SetText("Ungroup row")
     ungroup:SetScript("OnClick",function()
         if not editorID or not db[editorID] then return end
@@ -1957,7 +2114,7 @@ local function registerOptions()
         editorID=id
         local entry=db[id]
         ungroup:SetShown(entry.row~=nil)
-        editor:SetHeight(entry.row and 330 or 260)
+        editor:SetHeight(entry.row and 330 or 286)
         placeEditor(entry)
         editorTitle:SetText(spell(id) or tostring(id))
         loadingEditor=true
@@ -2063,7 +2220,20 @@ local function registerOptions()
     swatch:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1})
     swatch:SetBackdropBorderColor(.85,.72,.45,1)
     swatch:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square","ADD")
-    local rule=choice("Show when",leftColumn,-347,{"Applied","Absent","Both"})
+    local rule=choice("Show when",leftColumn,-347,{"Applied","Absent","Both"},
+        function(value)
+            if kind:GetChoice()=="Cooldown" then
+                if value=="Applied" then return "On cooldown" end
+                if value=="Absent" then return "Ready" end
+            end
+            return value
+        end,
+        function()
+            if kind:GetChoice()=="Cooldown" then
+                return "Show the indicator when the spell is on cooldown, ready to use, or in both states."
+            end
+            return "Show the indicator while applied, while absent, or in both states."
+        end)
     local numbers=choice("Show number",rightColumn,-347,{"Duration","Stacks","Stacks + swipe","None"})
     local states={}
     for i,option in ipairs({
@@ -2093,9 +2263,15 @@ local function registerOptions()
         check:SetScript("OnClick",function() if applyLive then applyLive(false) end end)
         states[option[1]]=check
     end
+    local previousCooldownRule
     local function showColorControls(entry)
         local combo=kind:GetChoice()=="Buff + cooldown"
         local cd=combo or kind:GetChoice()=="Cooldown"
+        local cooldownRule=kind:GetChoice()=="Cooldown"
+        if cooldownRule~=previousCooldownRule then
+            previousCooldownRule=cooldownRule
+            rule:RefreshLabels()
+        end
         rule:ShowChoice(not combo)
         numbers:ShowChoice(not combo)
         for _,check in pairs(states) do check:SetShown(combo) end
@@ -2140,7 +2316,7 @@ local function registerOptions()
     local radius=slider("Radius",leftColumn,-458,0,16)
     local font=slider("Text",rightColumn,-458,8,28)
     local appearance=choice("Style",leftColumn,-510,{"Action bar","Shaded"})
-    caption("Characters",16,-234)
+    caption("Characters",0,-234,leftColumn)
     local scopeValue="This character"
     local scopeButtons={}
     local scope={}
@@ -2167,7 +2343,7 @@ local function registerOptions()
         scopeButtons[label]=radio
     end
     local combatMode=choice("Combat visibility",rightColumn,-510,{"Always","Combat only","Out of combat"})
-    local status=caption("",16,-565)
+    local status=caption("",0,-565,leftColumn)
     local function selectSpell(id)
         updating=true
         selected=id
@@ -2210,12 +2386,12 @@ local function registerOptions()
     local trackedPage, trackedIDs = 1, {}
     local trackedCounter = caption("",150,-197)
     local drop = CreateFrame("Frame",nil,panel,"BackdropTemplate")
-    drop:SetPoint("TOPLEFT",16,-83)
-    drop:SetPoint("TOPRIGHT",panel,"TOP",85,-83)
+    drop:SetPoint("TOPLEFT",leftColumn,"TOPLEFT",0,-83)
+    drop:SetPoint("TOPRIGHT",leftColumn,"TOPRIGHT",0,-83)
     drop:SetHeight(104)
     title:ClearAllPoints()
-    title:SetPoint("TOPLEFT",drop,"TOPRIGHT",12,21)
-    title:SetPoint("TOPRIGHT",panel,"TOPRIGHT",-16,-62)
+    title:SetPoint("TOPLEFT",rightColumn,"TOPLEFT",0,-62)
+    title:SetPoint("TOPRIGHT",rightColumn,"TOPRIGHT",0,-62)
     trackedCounter:ClearAllPoints()
     trackedCounter:SetPoint("TOP",drop,"BOTTOM",0,-10)
     libraryPopup:SetPoint("TOPLEFT",drop,"TOPRIGHT",10,0)
@@ -2320,15 +2496,23 @@ local function registerOptions()
             return a.id<b.id
         end)
     end
-    local function filterLibrary()
+    local function refreshTrackedKeys()
         wipe(trackedFamily)
         wipe(trackedName)
-        wipe(bestName)
         for id in pairs(db) do
             if familyOf[id] then trackedFamily[familyOf[id]]=true end
-            local name=spell(id)
+            local ok,name=pcall(spell,id)
+            name=ok and readable(name)
             if name then trackedName[nameKey(name)]=true end
         end
+    end
+    local function isTrackedSpell(id,name)
+        return db[id]~=nil or trackedFamily[familyOf[id]]==true
+            or (name~=nil and trackedName[nameKey(name)]==true)
+    end
+    local function filterLibrary()
+        refreshTrackedKeys()
+        wipe(bestName)
         for _,item in ipairs(library) do
             if not item.family or best[item.family]==item then
                 local previous=bestName[item.nameKey]
@@ -2475,6 +2659,16 @@ local function registerOptions()
         end
         render()
     end
+    removeTrackedSpell=function(id)
+        if not id or not db[id] then return end
+        GameTooltip:Hide()
+        SlashCmdList.PRIESTINDICATORS("remove "..id)
+        add(id,nil,0)
+        orderLibrary()
+        if selected==id then selectSpell(next(db)) end
+        filterLibrary()
+        render()
+    end
     for i=1,pageSize+27 do
         local tracked=i>pageSize
         local pos=tracked and i-pageSize-1 or i-1
@@ -2490,32 +2684,12 @@ local function registerOptions()
         cell.icon=cell:CreateTexture(nil,"ARTWORK")
         cell.icon:SetAllPoints()
         cell.icon:SetTexCoord(.07,.93,.07,.93)
-        cell.marker=cell:CreateTexture(nil,"OVERLAY")
-        cell.marker:SetColorTexture(1,.82,.22,1)
-        cell.marker:SetPoint("BOTTOMLEFT")
-        cell.marker:SetPoint("BOTTOMRIGHT")
-        cell.marker:SetHeight(3)
+        cell.marker=selectionGlow(cell)
         if tracked then
-            local cross=CreateFrame("Button",nil,cell)
-            cross:SetSize(15,15)
-            cross:SetPoint("TOPRIGHT",2,2)
-            cross:SetNormalTexture("Interface\\AddOns\\SpellCue\\Remove")
-            cross:SetHighlightTexture("Interface\\AddOns\\SpellCue\\Remove","ADD")
-            cross:Hide()
+            local cross=createRemoveCross(cell,function() removeTrackedSpell(cell.id) end)
             -- Keep the button visible while the pointer moves from icon to cross.
             cell:SetScript("OnUpdate",function(self)
                 cross:SetShown(self:IsMouseOver() or cross:IsMouseOver() and cross:IsShown())
-            end)
-            cross:SetScript("OnClick",function()
-                local id=cell.id
-                if not id or not db[id] then return end
-                GameTooltip:Hide()
-                SlashCmdList.PRIESTINDICATORS("remove "..id)
-                add(id,nil,0)
-                orderLibrary()
-                if selected==id then selectSpell(next(db)) end
-                filterLibrary()
-                render()
             end)
             cell:SetScript("OnClick",function(self) selectSpell(self.id) end)
         else
@@ -2568,6 +2742,8 @@ local function registerOptions()
         cells[i]=cell
     end
     previousTracked=button("<",16,-191,34,function() trackedPage=trackedPage-1;render() end)
+    previousTracked:ClearAllPoints()
+    previousTracked:SetPoint("TOPLEFT",drop,"BOTTOMLEFT",0,-4)
     nextTracked=button(">",304,-191,34,function() trackedPage=trackedPage+1;render() end)
     nextTracked:ClearAllPoints()
     nextTracked:SetPoint("TOPRIGHT",drop,"BOTTOMRIGHT",0,-4)
@@ -2617,15 +2793,18 @@ local function registerOptions()
         status:SetText(InCombatLockdown() and "Some changes apply after combat." or "")
     end
     local editButton=button("Edit aura layout",0,-12,188,startLayout,rightColumn)
-    editButton:SetPoint("TOPRIGHT",rightColumn,"TOPRIGHT",0,-12)
+    -- The red button artwork has transparent edge padding. Extend the
+    -- button bounds so its painted edges align with the controls below.
+    editButton:SetPoint("TOPLEFT",rightColumn,"TOPLEFT",-4,-12)
+    editButton:SetPoint("TOPRIGHT",rightColumn,"TOPRIGHT",4,-12)
     editButton:SetHeight(32)
     local function addRecordedSpells(ids)
         local added=0
         for _,id in ipairs(ids) do
             local name=spell(id)
             if name then
-                filterLibrary()
-                if not db[id] and not trackedFamily[familyOf[id]] and not trackedName[nameKey(name)] then
+                refreshTrackedKeys()
+                if not isTrackedSpell(id,name) then
                     local restored
                     for old in pairs(PriestIndicatorsDisabled) do
                         local oldName=spell(old)
@@ -2643,8 +2822,8 @@ local function registerOptions()
         print("SpellCue: Quick Setup added "..added.." tracker(s).")
     end
     local recordingPanel=CreateFrame("Frame","SpellCueQuickSetupPanel",UIParent,"BackdropTemplate")
-    recordingPanel:SetSize(330,124)
-    recordingPanel:SetPoint("TOP",UIParent,"TOP",0,-64)
+    recordingPanel:SetSize(380,258)
+    recordingPanel:SetPoint("CENTER",UIParent,"CENTER")
     recordingPanel:SetFrameStrata("FULLSCREEN_DIALOG")
     recordingPanel:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",edgeSize=24,
@@ -2654,12 +2833,103 @@ local function registerOptions()
     table.insert(UISpecialFrames,"SpellCueQuickSetupPanel")
     local recordingTitle=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
     recordingTitle:SetPoint("TOP",0,-14)
-    recordingTitle:SetText("Quick Setup")
+    recordingTitle:SetText("Press the spells you want to track")
     local recordingCount=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontHighlight")
     recordingCount:SetPoint("TOP",recordingTitle,"BOTTOM",0,-8)
     local recordingHelp=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
-    recordingHelp:SetPoint("TOP",recordingCount,"BOTTOM",0,-6)
-    recordingHelp:SetText("Press the spells you want to track. No target needed.")
+    recordingHelp:SetText("No target needed.")
+    local recordedIDs, recordedCells, recordedPage = {}, {}, 1
+    local recordedExisting={}
+    local recordedDirty=false
+    local recordingGrid=CreateFrame("Frame",nil,recordingPanel,"BackdropTemplate")
+    recordingGrid:SetSize(322,104)
+    recordingGrid:SetPoint("TOP",recordingPanel,"TOP",0,-58)
+    recordingHelp:SetPoint("TOP",recordingGrid,"BOTTOM",0,-8)
+    recordingGrid:SetBackdrop(drop:GetBackdrop())
+    recordingGrid:SetBackdropColor(.48,.39,.27,.9)
+    recordingGrid:SetBackdropBorderColor(.65,.52,.34,1)
+    local recordingEmpty=recordingGrid:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+    recordingEmpty:SetPoint("CENTER")
+    recordingEmpty:SetText("Recorded spells appear here")
+    local recordingPageText=recordingPanel:CreateFontString(nil,"OVERLAY","GameFontNormal")
+    recordingPageText:SetPoint("TOP",recordingHelp,"BOTTOM",0,-8)
+    local recordedPrevious,recordedNext
+    local recordedIconStyle={style="Action bar",radius=0}
+    for i=1,14 do
+        local cell=CreateFrame("Button",nil,recordingGrid)
+        cell:SetSize(38,38)
+        cell:SetPoint("TOPLEFT",trackedGridPosition(i-1))
+        cell.icon=cell:CreateTexture(nil,"ARTWORK")
+        cell.icon:SetTexCoord(.07,.93,.07,.93)
+        fitIcon(cell.icon,cell,recordedIconStyle,38)
+        frameArt(cell,recordedIconStyle)
+        cell.marker=selectionGlow(cell)
+        cell.check=cell:CreateTexture(nil,"OVERLAY",nil,5)
+        cell.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+        cell.check:SetSize(20,20)
+        cell.check:SetPoint("BOTTOMRIGHT",2,-2)
+        cell.check:Hide()
+        cell:SetScript("OnEnter",function(self)
+            if not self.id then return end
+            GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+            GameTooltip:SetSpellByID(self.id)
+            if recordedExisting[self.id] then
+                GameTooltip:AddLine("Already tracked. Your settings will be kept.",.25,1,.25,true)
+            end
+            GameTooltip:Show()
+        end)
+        cell:SetScript("OnLeave",function() GameTooltip:Hide() end)
+        cell:Hide()
+        recordedCells[i]=cell
+    end
+    local function updateRecordingGrid()
+        refreshTrackedKeys()
+        wipe(recordedExisting)
+        local existingCount=0
+        for _,id in ipairs(recordedIDs) do
+            local ok,name=pcall(spell,id)
+            name=ok and readable(name) or nil
+            if isTrackedSpell(id,name) then
+                recordedExisting[id]=true
+                existingCount=existingCount+1
+            end
+        end
+        local pages=math.max(1,math.ceil(#recordedIDs/#recordedCells))
+        recordedPage=math.max(1,math.min(recordedPage,pages))
+        recordingCount:SetText((#recordedIDs-existingCount).." new  ·  "..existingCount.." already tracked")
+        recordingEmpty:SetShown(#recordedIDs==0)
+        recordingPageText:SetText(recordedPage.." / "..pages)
+        recordingPageText:SetShown(pages>1)
+        recordedPrevious:SetShown(pages>1)
+        recordedNext:SetShown(pages>1)
+        recordedPrevious:SetEnabled(recordedPage>1)
+        recordedNext:SetEnabled(recordedPage<pages)
+        for i,cell in ipairs(recordedCells) do
+            local id=recordedIDs[(recordedPage-1)*#recordedCells+i]
+            cell.id=id
+            if id then
+                local ok,_,texture=pcall(spell,id)
+                cell.icon:SetTexture(ok and readable(texture) or 134400)
+            end
+            cell.check:SetShown(id~=nil and recordedExisting[id]==true)
+            cell.marker:SetShown(id~=nil and not recordedExisting[id])
+            cell:SetShown(id~=nil)
+        end
+        recordedDirty=false
+    end
+    recordedPrevious=button("<",29,-185,34,function()
+        recordedPage=recordedPage-1
+        updateRecordingGrid()
+    end,recordingPanel)
+    recordedNext=button(">",317,-185,34,function()
+        recordedPage=recordedPage+1
+        updateRecordingGrid()
+    end,recordingPanel)
+    recordingPanel:SetScript("OnUpdate",function()
+        -- The secure action hook only queues IDs. Paint them after the input
+        -- event has returned to the game, including during combat.
+        if recordedDirty then updateRecordingGrid() end
+    end)
     local finish=CreateFrame("Button",nil,recordingPanel,"UIPanelButtonTemplate")
     finish:SetSize(170,25)
     finish:SetPoint("BOTTOMLEFT",16,13)
@@ -2681,6 +2951,9 @@ local function registerOptions()
         if ids then addRecordedSpells(ids) end
     end)
     recordingPanel:SetScript("OnHide",function(self)
+        for _,cell in ipairs(recordedCells) do
+            if GameTooltip:IsOwned(cell) then GameTooltip:Hide(); break end
+        end
         if not addon.quickSetup:IsRecording() then return end
         local ids=addon.quickSetup:Stop()
         if InCombatLockdown() then
@@ -2697,15 +2970,20 @@ local function registerOptions()
         if editing then SlashCmdList.PRIESTINDICATORS("lock") end
         if previewStarted then previewExit:Hide() end
         if addon.quickSetup:IsRecording() then return end
-        recordingCount:SetText("0 spells recorded")
-        addon.quickSetup:Start(function(_,count)
-            recordingCount:SetText(count.." spell(s) recorded")
+        wipe(recordedIDs)
+        recordedPage=1
+        updateRecordingGrid()
+        addon.quickSetup:Start(function(id,count)
+            recordedIDs[count]=id
+            recordedPage=math.ceil(count/#recordedCells)
+            recordedDirty=true
         end)
         if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel)
         elseif InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then HideUIPanel(InterfaceOptionsFrame) end
         recordingPanel:Show()
     end,leftColumn)
-    quickButton:SetPoint("TOPRIGHT",leftColumn,"TOPRIGHT",0,-12)
+    quickButton:SetPoint("TOPLEFT",leftColumn,"TOPLEFT",-4,-12)
+    quickButton:SetPoint("TOPRIGHT",leftColumn,"TOPRIGHT",4,-12)
     quickButton:SetHeight(32)
     local function refreshBook()
         wipe(best)
@@ -2758,6 +3036,11 @@ local function registerOptions()
     minimap:RegisterForDrag("LeftButton")
     minimap:SetFrameStrata("MEDIUM")
     minimap:SetFrameLevel(Minimap:GetFrameLevel()+8)
+    local background = minimap:CreateTexture(nil,"BACKGROUND")
+    background:SetSize(24,24)
+    background:SetPoint("CENTER")
+    background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    background:SetVertexColor(.65,.65,.65)
     local icon = minimap:CreateTexture(nil,"ARTWORK")
     icon:SetSize(22,22)
     icon:SetPoint("CENTER")
@@ -2777,6 +3060,17 @@ local function registerOptions()
         if previewStarted then previewExit:Hide() end
         if category and Settings and Settings.OpenToCategory then Settings.OpenToCategory(category:GetID())
         elseif InterfaceOptionsFrame_OpenToCategory then InterfaceOptionsFrame_OpenToCategory(canvas) end
+    end
+    openSpellSettings=function(id)
+        if not db[id] then return end
+        if editing then SlashCmdList.PRIESTINDICATORS("lock") end
+        selected=id
+        openOptions()
+        selectSpell(id)
+        for index,value in ipairs(trackedIDs) do
+            if value==id then trackedPage=math.ceil(index/trackedPageSize); break end
+        end
+        render()
     end
     local function position()
         local angle = math.rad(PriestIndicatorsMinimapAngle or 45)
@@ -2930,6 +3224,8 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         registerOptions()
         frame:RegisterEvent("PLAYER_TARGET_CHANGED")
         frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        frame:RegisterEvent("DISPLAY_SIZE_CHANGED")
+        frame:RegisterEvent("UI_SCALE_CHANGED")
         frame:RegisterUnitEvent("UNIT_AURA", "player", "target")
         local scanElapsed = 0
         frame:SetScript("OnUpdate", function(_, delta)
@@ -2963,6 +3259,11 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
                 pcall(w.reminder.auraContainer.UpdateAllAuras, w.reminder.auraContainer)
             end
         end
+    end
+    if event=="PLAYER_LOGIN" or event=="PLAYER_ENTERING_WORLD"
+        or event=="DISPLAY_SIZE_CHANGED" or event=="UI_SCALE_CHANGED" then
+        setAnchor()
+        recoverOffscreenAuras()
     end
     refresh()
     if event == "PLAYER_LOGIN" or event == "PLAYER_REGEN_ENABLED" then
